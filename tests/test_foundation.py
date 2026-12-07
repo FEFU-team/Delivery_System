@@ -2,7 +2,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from threading import Event
+from time import monotonic, sleep
 from uuid import uuid4
 
 import psycopg2
@@ -101,23 +101,42 @@ def test_order_constraints(references):
         assert execute(f"SELECT count(*) FROM {table}")[0] > 0
 
 
-def test_concurrent_shifts(references):
+def test_concurrent_shifts(references, monkeypatch):
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "3")
     execute("INSERT INTO zones(id,name) OVERRIDING SYSTEM VALUE VALUES (2,'Two')")
     insert = "INSERT INTO shifts(courier_id,zone_id) VALUES (1,%s)"
-    started = Event()
 
-    def second_shift():
-        with closing(connect()) as conn, conn, conn.cursor() as cur:
-            started.set()
+    def second_shift(conn):
+        with conn, conn.cursor() as cur:
             cur.execute(insert, (2,))
 
-    with ThreadPoolExecutor(max_workers=1) as pool, closing(connect()) as first:
+    with (
+        closing(connect()) as first,
+        closing(connect()) as second,
+        closing(connect()) as observer,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        first_pid = first.get_backend_pid()
+        second_pid = second.get_backend_pid()
+        observer.autocommit = True
         with first, first.cursor() as cur:
             cur.execute(insert, (1,))
-            pending = pool.submit(second_shift)
-            assert started.wait(timeout=5)
-        with pytest.raises(errors.UniqueViolation):
+            pending = pool.submit(second_shift, second)
+            with observer.cursor() as monitor:
+                monitor.execute("SET statement_timeout = '1s'")
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    monitor.execute("SELECT pg_blocking_pids(%s)", (second_pid,))
+                    if first_pid in monitor.fetchone()[0]:
+                        break
+                    sleep(0.02)
+                else:
+                    pytest.fail("PostgreSQL did not report the first transaction blocking the second INSERT")
+        with pytest.raises(errors.UniqueViolation) as conflict:
             pending.result(timeout=10)
-    assert execute("SELECT count(*) FROM shifts WHERE closed_at IS NULL") == (1,)
-    execute("UPDATE shifts SET closed_at=CURRENT_TIMESTAMP")
+        assert conflict.value.diag.constraint_name == "one_open_shift"
+    open_shifts = "SELECT count(*), min(zone_id) FROM shifts WHERE courier_id=1 AND closed_at IS NULL"
+    assert execute(open_shifts) == (1, 1)
+    execute("UPDATE shifts SET closed_at=CURRENT_TIMESTAMP WHERE courier_id=1 AND closed_at IS NULL")
     execute(insert, (2,))
+    assert execute(open_shifts) == (1, 2)
