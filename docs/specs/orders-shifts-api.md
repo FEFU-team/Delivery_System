@@ -1,21 +1,22 @@
 # API заказов, смен, переходов статусов и расширение предметной модели
 
 - Ответственный — программист 1; стыки — программист 2 (`outbox`, события, порядок миграций) и программист 3 (симулятор, аналитика).
-- Редакция 1 от 14 декабря 2026 года. Статус: проект для согласования, реализация не начата.
+- Редакция 2 от 14 декабря 2026 года (уточнена по итогам обсуждения с PM: единая пагинация вариант А, правила деактивации курьеров и зон, архитектура слоёв и логирование, расширение сущности заказа, механизм записи истории при автоназначении, вынос авторизации/RBAC в отдельную задачу). Статус: проект для согласования, реализация не начата.
 - Ветка: `feature/agent-1/orders-shifts-api`; целевая ветка будущего PR — `develop`.
 - Согласование программиста 1 — ожидается; ссылка на подтверждение отсутствует.
 - Согласование программиста 2 по стыку событий и миграций — ожидается; ссылка отсутствует.
 - Согласование программиста 3 по контракту симулятора — ожидается; ссылка отсутствует.
-- Первичное согласование PM — требуется по всем пунктам раздела «Решения для PM» (изменение предметной модели, правил статусов и публичного API, на который опираются зоны 2 и 3).
+- Первичное согласование PM — требуется по всем пунктам раздела «Решения для PM» (изменение предметной модели, правил деактивации, статусов и публичного API, на который опираются зоны 2 и 3).
 
 ## Цель
 
 Завершить раздел 1 [плана бэкенда](../backend-plan.md) и расширить предметную модель PostgreSQL:
 
-1. Обогатить сущности справочников (`clients`, `couriers`, `zones`) и заказов (`orders`) реальными предметными атрибутами с сохранением 3НФ и обратной совместимости с шагом 1.
-2. Ввести хранение истории переходов статусов заказа (`order_status_history`).
-3. Реализовать полноценный REST API для заказов, смен и переходов статусов (`created → assigned → in_transit → delivered`, отмена из `created`/`assigned` в `cancelled`) с фильтрацией, пагинацией, историей статусов, предсказуемой обработкой ошибок и атомарной записью бизнес-событий в `outbox`.
-4. Обеспечить полную транзакционную совместимость с модулем автоматического подбора (`docs/specs/courier-matching.md`, редакция 2) и закрыть проверки `API-01`, `API-02`, `API-03`, `API-05` (закрытие смены), `API-06` (откат переходов), `API-07`, `API-09`, `API-10` (освобождение) и `API-11` из [критериев готовности](../backend-acceptance.md).
+1. Обогатить сущности справочников (`clients`, `couriers`, `zones`) и заказов (`orders`) предметными атрибутами отправления с сохранением 3НФ и обратной совместимости по созданию записей из шага 1.
+2. Ввести хранение истории переходов статусов заказа (`order_status_history`), включая автоматическое назначение курьера из `match_one`.
+3. Реализовать полноценный REST API для заказов, смен и переходов статусов (`created → assigned → in_transit → delivered`, отмена из `created`/`assigned` в `cancelled`) с фильтрацией, единой пагинацией для всех списков, историей статусов, правилами деактивации курьеров/зон, предсказуемой обработкой ошибок и атомарной записью бизнес-событий в `outbox`.
+4. Выстроить понятную слоистую архитектуру приложения и структурированное логирование.
+5. Обеспечить полную транзакционную совместимость с модулем автоматического подбора (`docs/specs/courier-matching.md`, редакция 2) и закрыть проверки `API-01`, `API-02`, `API-03`, `API-05` (закрытие смены), `API-06` (откат переходов), `API-07`, `API-09`, `API-10` (освобождение) и `API-11` из [критериев готовности](../backend-acceptance.md).
 
 ## Границы и контракты
 
@@ -23,14 +24,17 @@
 
 В текущую задачу входят:
 - Предметная миграция Alembic для расширения таблиц `clients`, `couriers`, `zones`, `orders` и создания таблицы `order_status_history` (включая индексы для фильтрации и истории).
-- Обновление CRUD справочников (`/clients`, `/couriers`, `/zones`) с поддержкой новых полей, фильтрации и пагинации.
+- Рефакторинг структуры приложения в слоистую архитектуру (`main`, `routers`, `schemas`, `services`, `errors`, `logging_config`) и обновление `tests/test_foundation.py` под единую пагинацию списков.
+- Обновление CRUD справочников (`/clients`, `/couriers`, `/zones`) с поддержкой новых полей, фильтрации, единой пагинации и правил деактивации.
 - Новые маршруты FastAPI: `/shifts` (открытие, список, карточка, закрытие), `/orders` (создание, список, карточка, редактирование, история статусов, получение, вручение, отмена).
-- Общий модуль валидации переходов статусов и единый формат ошибок API.
+- Единый модуль валидации переходов статусов, записи истории (`record_status_change`) и единый формат ошибок API.
+- Интеграция записи истории `created → assigned` и фильтра `couriers.is_active = true` на стыке с `delivery/matching.py`.
 - Атомарная запись событий переходов и смен в реальную таблицу `outbox` зоны 2 в той же транзакции PostgreSQL.
 - Unit-тесты переходов статусов (`API-03`) и интеграционные тесты API/гонок на PostgreSQL 17.
 
 В задачу **не входят**:
-- Алгоритм автоматического подбора `delivery/matching.py` (отдельная задача `feature/agent-1/courier-matching`).
+- **Система пользователей, авторизация и разграничение ролей (RBAC)** — выносятся в отдельную будущую задачу и спецификацию (например, `feature/agent-1/auth-rbac`), чтобы не раздувать текущий PR и не ломать интеграцию симулятора зоны 3 до согласования схемы аутентификации. В текущей модели закладывается совместимость (отдельные сущности `clients`/`couriers` легко связываются с будущей таблицей `users` через опциональный `user_id`).
+- Сам алгоритм автоматического подбора `delivery/matching.py` (отдельная задача `feature/agent-1/courier-matching`).
 - Таблица `outbox`, Kafka Producer/Consumer и журнал событий (зона 2).
 - Симулятор, DAG Airflow и ClickHouse (зона 3).
 
@@ -40,8 +44,8 @@
 |---|---|---|
 | Программист 2 (`outbox` и события) | Использовать реальную таблицу `outbox` и интерфейс записи зоны 2 внутри открытого курсора транзакции API без внутреннего `COMMIT`. | Схему и `revision` миграции `outbox`, интерфейс записи, названия и payload событий (`order.created`, `order.in_transit`, `order.delivered`, `order.cancelled`, `shift.opened`, `shift.closed`). |
 | Цепочка миграций Alembic | Линейная цепочка: `0001_foundation → миграция outbox (зона 2) → миграция courier-matching → миграция orders-shifts-api`. | Точные `revision` / `down_revision` с программистом 2 и с веткой `courier-matching`. |
-| Задача `courier-matching` (зона 1) | Операции API соблюдают протокол блокировок `зона → смена → заказ`, обновляют `shifts.last_released_at` через `clock_timestamp()` при освобождении, запрещают смену `zone_id` с `409`. После появления `order_status_history` переход `created → assigned` в `match_one` также пишет строку в историю. | Порядок слияния двух веток программиста 1 и точку интеграции записи `created → assigned` в `order_status_history`. |
-| Программист 3 (симулятор) | Симулятор получает список назначенных заказов через `GET /orders?status=assigned` (и `in_transit` после перезапуска) и вызывает `POST /orders/{id}/pickup` и `POST /orders/{id}/deliver` с `courier_id`. | Формат запросов/ответов и обработку `409 Conflict` при повторе или гонке с отменой. |
+| Задача `courier-matching` (зона 1) | Операции API соблюдают протокол блокировок `зона → смена → заказ`, обновляют `shifts.last_released_at` через `clock_timestamp()` при освобождении, запрещают смену `zone_id` с `409`. После появления `couriers.is_active` и `order_status_history` подбор учитывает `couriers.is_active = true` и пишет переход `created → assigned` в историю. | Порядок слияния двух веток программиста 1 и синхронизация проверки `couriers.is_active` в `match_one`. |
+| Программист 3 (симулятор) | Симулятор получает список назначенных заказов через `GET /orders?status=assigned` (и `in_transit` после перезапуска) в формате `{items, total, limit, offset}` и вызывает `POST /orders/{id}/pickup` и `POST /orders/{id}/deliver` с `courier_id`. | Формат запросов/ответов и обработку `409 Conflict` при повторе или гонке с отменой. |
 
 ---
 
@@ -56,10 +60,12 @@
 | `clients` | `phone text NULL`, `email text NULL`, `created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (phone IS NULL OR phone ~ '[^[:space:]]')`; `CHECK (email IS NULL OR email ~ '[^[:space:]]')`; частичный уникальный индекс `UNIQUE (phone) WHERE phone IS NOT NULL`. |
 | `couriers` | `phone text NULL`, `transport_type text NOT NULL DEFAULT 'foot'`, `is_active boolean NOT NULL DEFAULT true`, `created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (phone IS NULL OR phone ~ '[^[:space:]]')`; `CHECK (transport_type IN ('foot', 'bike', 'scooter', 'car'))`; частичный уникальный индекс `UNIQUE (phone) WHERE phone IS NOT NULL`. |
 | `zones` | `code text NULL`, `description text NULL`, `is_active boolean NOT NULL DEFAULT true`, `created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (code IS NULL OR code ~ '^[A-Z0-9_-]{2,32}$')`; `CHECK (description IS NULL OR description ~ '[^[:space:]]')`; частичный уникальный индекс `UNIQUE (code) WHERE code IS NOT NULL`. |
-| `orders` | `comment text NULL`, `updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (comment IS NULL OR comment ~ '[^[:space:]]')`; `CHECK (updated_at >= created_at)`; индексы для фильтрации `(status, zone_id, created_at DESC)` и `(courier_id, status)`. |
+| `orders` | `weight_kg numeric(6, 2) NULL`, `priority text NOT NULL DEFAULT 'normal'`, `delivery_fee numeric(10, 2) NULL`, `recipient_name text NULL`, `recipient_phone text NULL`, `comment text NULL`, `updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (weight_kg IS NULL OR (weight_kg > 0 AND weight_kg <= 200))`; `CHECK (priority IN ('normal', 'urgent'))`; `CHECK (delivery_fee IS NULL OR delivery_fee >= 0)`; `CHECK (recipient_name IS NULL OR recipient_name ~ '[^[:space:]]')`; `CHECK (recipient_phone IS NULL OR recipient_phone ~ '[^[:space:]]')`; `CHECK (comment IS NULL OR comment ~ '[^[:space:]]')`; `CHECK (updated_at >= created_at)`; индексы `(status, zone_id, created_at DESC)`, `(courier_id, status)`, `(priority, status, zone_id)`. |
 | `order_status_history` *(новая)* | `id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, `order_id integer NOT NULL REFERENCES orders`, `previous_status text NULL`, `new_status text NOT NULL`, `courier_id integer NULL REFERENCES couriers`, `actor_type text NOT NULL`, `reason text NULL`, `changed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP` | `CHECK (previous_status IS NULL OR previous_status IN ('created','assigned','in_transit','delivered','cancelled'))`; `CHECK (new_status IN ('created','assigned','in_transit','delivered','cancelled'))`; `CHECK (previous_status IS DISTINCT FROM new_status)`; `CHECK (actor_type IN ('client', 'courier', 'system', 'operator'))`; `CHECK (reason IS NULL OR reason ~ '[^[:space:]]')`; индекс `(order_id, changed_at, id)`. |
 
-> **Замечание по `shifts`:** таблица `shifts` уже содержит `id`, `courier_id`, `zone_id`, `opened_at`, `closed_at` (из `0001_foundation`) и получает `last_released_at` в миграции `courier-matching`. Дополнительных полей в `shifts` не требуется; добавляется индекс `(zone_id, closed_at)` для фильтрации открытых смен по зоне.
+> **Замечание по новым полям `orders`:** добавлены именно те характеристики отправления, которые имеют практический смысл в службе доставки и готовят задел для будущих этапов без переусложнения: `weight_kg` (стыковка с `couriers.transport_type`), `priority` (упомянутое в плане бэкенда возможное усложнение приоритета срочных заказов; сейчас очередь остаётся FIFO), `delivery_fee` (аналитика выручки по зонам/дням), `recipient_name`/`recipient_phone` (если получатель отличается от клиента), `comment` (инструкции курьеру). Товарные позиции (`order_items`) намеренно не добавляются, так как система моделирует службу доставки отправлений, а не интернет-магазин.
+>
+> **Замечание по `shifts`:** таблица `shifts` уже содержит `id`, `courier_id`, `zone_id`, `opened_at`, `closed_at` (из `0001_foundation`) и получает `last_released_at` в миграции `courier-matching`. Дополнительно создаётся индекс `(zone_id, closed_at)` для фильтрации открытых смен по зоне.
 
 ### ER-диаграмма расширенной схемы
 
@@ -110,6 +116,11 @@ erDiagram
         int zone_id FK
         int courier_id FK
         text address
+        numeric weight_kg
+        text priority "normal|urgent"
+        numeric delivery_fee
+        text recipient_name
+        text recipient_phone
         text comment
         text status
         timestamptz created_at
@@ -131,38 +142,131 @@ erDiagram
 
 - **1НФ и 2НФ:** все поля атомарны, первичный ключ каждой таблицы — одноколоночный `id`, поэтому частичные зависимости исключены.
 - **3НФ в справочниках (`clients`, `couriers`, `zones`):** `phone`, `email`, `transport_type`, `code`, `description`, `is_active`, `created_at` напрямую зависят от `id` своей сущности и не дублируются в `orders` или `shifts`.
-- **3НФ в `orders` и `order_status_history`:** история переходов вынесена в отдельную таблицу `order_status_history`, а не хранится в массиве/JSON или наборе колонок `assigned_at`/`picked_up_at`/`delivered_at`/`cancelled_at` в `orders`. Каждая строка `order_status_history` фиксирует один конкретный факт перехода и полностью зависит от `order_status_history.id`.
+- **3НФ в `orders` и `order_status_history`:** характеристики отправления (`weight_kg`, `priority`, `delivery_fee`, `recipient_name`, `recipient_phone`, `comment`) зависят исключительно от `orders.id` (даже если получатель совпадает с клиентом, поля получателя остаются `NULL`, а не копируются принудительно из `clients`). История переходов вынесена в отдельную таблицу `order_status_history`, а не хранится в массиве/JSON или наборе колонок дат в `orders`.
 - **Намеренные повторения (и способ согласованности):**
-  1. `order_status_history.courier_id` — фиксирует, какой курьер участвовал в конкретном переходе (например, `assigned`, `in_transit`, `delivered`, `cancelled`), даже если в будущем появятся переназначения. Записывается атомарно в той же транзакции, что и `UPDATE orders`.
+  1. `order_status_history.courier_id` — фиксирует, какой курьер участвовал в конкретном переходе, даже если в будущем появятся переназначения. Записывается атомарно в той же транзакции, что и `UPDATE orders`.
   2. Поля события в `outbox` — снимок факта для передачи в Kafka и аналитику; согласованность обеспечивается атомарным `INSERT` в той же транзакции PostgreSQL.
 
 ---
 
-## Машина состояний заказов и правила транзакций
+## Правила деактивации курьеров и зон (стык с `courier-matching`)
+
+### Деактивация курьера (`PATCH /couriers/{id}` с `is_active = false`) — мягкий режим
+
+Выбран **мягкий режим деактивации** (позволяет экстренно заблокировать курьера без ожидания закрытия смены, но не бросает текущий заказ):
+
+1. **Можно** перевести `couriers.is_active = false` в любой момент, даже если у курьера сейчас открыта смена или есть активный заказ (`assigned`/`in_transit`).
+2. **Новые смены:** `POST /shifts` для неактивного курьера отклоняется с `409 INACTIVE_ENTITY`.
+3. **Текущий активный заказ:** если на момент деактивации у курьера уже есть заказ в `assigned` или `in_transit`, курьер сохраняет право довести этот заказ до `delivered` (или заказ может быть отменён из `assigned`) и затем закрыть свою смену `POST /shifts/{id}/close`.
+4. **Автоматический подбор (`courier-matching`):** `match_one` **исключает неактивных курьеров** — запрос выбора кандидата и повторная проверка после `FOR UPDATE` смены проверяют `couriers.is_active = true` (через `JOIN couriers`). Таким образом, после деактивации курьер больше не получит ни одного нового заказа, даже если его смена ещё открыта.
+5. **Гонка деактивации и подбора:** при `PATCH /couriers/{id}` на деактивацию, если у курьера есть открытая смена, операция блокирует `зону → открытую смену → курьера` (или `couriers` в рамках порядка `зона → смена → курьер`), чтобы сериализоваться с `match_one`. Если подбор успел первым и сделал `COMMIT` — заказ остаётся назначенным (курьер его завершает); если деактивация успела первой — `match_one` видит `is_active = false` и выбирает другого курьера.
+
+### Деактивация зоны (`PATCH /zones/{id}` с `is_active = false`) — режим доработки очереди («drain mode»)
+
+1. **Новые операции запрещены:** `POST /orders` и `POST /shifts` для неактивной зоны возвращают `409 INACTIVE_ENTITY`.
+2. **Существующая очередь дорабатывается:** уже созданные (`created`) и активные (`assigned`/`in_transit`) заказы и открытые смены в деактивированной зоне **не зависают** — `match_one(zone_id)` не фильтрует по `zones.is_active` и продолжает назначать оставшиеся `created`-заказы курьерам на уже открытых сменах этой зоны, пока очередь не опустеет.
+3. Редактирование `PATCH /orders/{id}` для уже созданного заказа в деактивированной зоне (адрес/комментарий) остаётся разрешённым, смена зоны по-прежнему запрещена (`409 ZONE_CHANGE_FORBIDDEN`).
+
+---
+
+## Архитектура модулей приложения и логирование
+
+Для разделения ответственности между HTTP, валидацией, бизнес-логикой и БД предлагается простая 3-слойная структура без лишних абстракций:
+
+```text
+delivery/
+├── main.py              # Создание FastAPI app, подключение роутеров, middleware и обработчиков ошибок
+├── api.py               # Тонкий реэкспорт `app` из main.py для обратной совместимости (uvicorn delivery.api:app)
+├── db.py                # Подключение к PostgreSQL (connect), хелперы транзакций и SET LOCAL таймаутов
+├── logging_config.py    # Настройка структурированного логирования и request_id middleware
+├── errors.py            # Иерархия доменных исключений и маппинг в единый JSON-формат FastAPI
+├── schemas/             # Pydantic-схемы (входные модели, ответы, фильтры, Page[T], ErrorResponse)
+│   ├── common.py
+│   ├── catalogs.py
+│   ├── shifts.py
+│   └── orders.py
+├── routers/             # HTTP-слой: разбор параметров/тела, вызов сервисов, возврат схем (без SQL)
+│   ├── catalogs.py
+│   ├── shifts.py
+│   └── orders.py
+├── services/            # Бизнес-логика, транзакции, протокол блокировок, запись истории и outbox
+│   ├── catalogs.py
+│   ├── shifts.py
+│   ├── orders.py
+│   ├── transitions.py   # Чистая таблица и валидация переходов статусов (для unit-тестов API-03)
+│   └── history.py       # Единая функция record_status_change(cursor, ...)
+└── matching.py          # Модуль автоподбора (match_one), использует services/history.py и outbox
+```
+
+### Разделение ответственности
+
+- **`routers/`** — только HTTP-контракт (маршруты, статус-коды, OpenAPI/Swagger описания). Не содержат SQL и транзакций.
+- **`schemas/`** — валидация входных данных (Pydantic → `422`) и сериализация ответов.
+- **`services/`** — владение транзакциями PostgreSQL, порядком блокировок `зона → смена → заказ`, проверками бизнес-правил, обновлением `shifts.last_released_at`, записью в `order_status_history` и `outbox`. Выбрасывают доменные исключения (`NotFoundError`, `ConflictError`), не зависят от FastAPI.
+- **`errors.py`** — единый обработчик FastAPI переводит доменные исключения и ошибки валидации в единый JSON `{error: {code, message, details}}`.
+- **`api.py`** — сохраняет `from delivery.main import app`, чтобы существующие команды запуска (`uvicorn delivery.api:app`) и тесты не сломались.
+
+### Логирование
+
+- Стандартный модуль `logging`, вывод в `stdout` в структурированном формате (JSON или `key=value`) для сбора в Docker Compose.
+- HTTP middleware назначает каждому запросу `request_id` (из заголовка `X-Request-ID` или генерирует UUID4), возвращает его в заголовке ответа и логирует метод, путь, HTTP-статус и длительность в мс.
+- Бизнес-логи в `services/` и `matching.py` всегда включают контекстные поля (`request_id`, `order_id`, `courier_id`, `shift_id`, `zone_id`, `event_id`):
+  - **`INFO`**: создание заказа, открытие/закрытие смены, успешный переход статуса, деактивация курьера/зоны, успешное назначение в `match_one`.
+  - **`WARNING`**: бизнес-отказы `409` (с кодом причины), повторная попытка в `match_one` при `23505` или устаревшем состоянии.
+  - **`ERROR`**: таймауты БД (`lock_timeout`/`statement_timeout`), ошибка записи в `outbox`, `MatchingRetryExhausted`, необработанные исключения.
+
+---
+
+## Машина состояний, история при автоназначении и транзакции
 
 ### Допустимые переходы статусов
 
 | Исходный статус | Допустимые целевые статусы | Операция | Влияние на `courier_id` и `shifts.last_released_at` |
 |---|---|---|---|
 | *(нет)* | `created` | `POST /orders` | `courier_id = NULL`; `last_released_at` не меняется. |
-| `created` | `assigned` | `match_one` (зона 1, задача подбора) | `courier_id = <выбранный>`; `last_released_at` не меняется. |
+| `created` | `assigned` | `match_one` (модуль подбора) | `courier_id = <выбранный>`; `last_released_at` не меняется. |
 | `created` | `cancelled` | `POST /orders/{id}/cancel` | `courier_id` остаётся `NULL`; `last_released_at` не меняется. |
 | `assigned` | `in_transit` | `POST /orders/{id}/pickup` | Только от имени назначенного `courier_id`; `courier_id` сохраняется; `last_released_at` не меняется. |
 | `assigned` | `cancelled` | `POST /orders/{id}/cancel` | Прежний `courier_id` **сохраняется**; `shifts.last_released_at = clock_timestamp()` в открытой смене курьера. |
 | `in_transit` | `delivered` | `POST /orders/{id}/deliver` | Только от имени назначенного `courier_id`; `courier_id` сохраняется; `shifts.last_released_at = clock_timestamp()` в открытой смене курьера. |
-| `delivered` | *(нет — конечный)* | Любой переход → `409` | Изменений и событий нет. |
-| `cancelled` | *(нет — конечный)* | Любой переход → `409` | Изменений и событий нет. |
+| `delivered` | *(нет — конечный)* | Любой переход → `409` | Изменений, истории и событий нет. |
+| `cancelled` | *(нет — конечный)* | Любой переход → `409` | Изменений, истории и событий нет. |
+
+### Механизм сохранения истории при автоматическом назначении курьера
+
+1. В `delivery/services/history.py` определяется единая функция:
+   ```python
+   record_status_change(
+       cursor,
+       *,
+       order_id: int,
+       previous_status: str | None,
+       new_status: str,
+       courier_id: int | None,
+       actor_type: str,
+       reason: str | None,
+       changed_at: datetime,
+   ) -> int
+   ```
+   Она **не открывает** собственную транзакцию и **не вызывает `COMMIT`** — работает строго в переданном `cursor`.
+2. В `delivery/matching.py` (`match_one`) внутри той же транзакции PostgreSQL после `UPDATE orders SET courier_id = %s, status = 'assigned', updated_at = %s` и перед `COMMIT` выполняются:
+   - `record_status_change(cursor, order_id=order_id, previous_status="created", new_status="assigned", courier_id=courier_id, actor_type="system", reason=None, changed_at=occurred_at)`;
+   - `INSERT` события `order.assigned` в `outbox` с тем же `occurred_at` (полученным через `clock_timestamp()` после блокировок).
+3. **Атомарность:** при отказе любой из трёх операций (`UPDATE orders`, `INSERT order_status_history`, `INSERT outbox`) откатывается вся транзакция — расхождение между статусом заказа, его историей и `outbox` невозможно.
+4. **Порядок интеграции двух веток программиста 1:**
+   - Если `feature/agent-1/courier-matching` вливается в `develop` раньше, чем `orders-shifts-api` (когда таблицы `order_status_history` и столбца `couriers.is_active` ещё нет), то в PR `orders-shifts-api` создаётся миграция и в этом же PR в `delivery/matching.py` подключаются вызов `record_status_change(...)` и фильтр `couriers.is_active = true`, что проверяется интеграционными тестами.
+   - Если `orders-shifts-api` вливается раньше — `match_one` сразу реализуется с обеими точками интеграции.
 
 ### Протокол блокировок (совместимость с `courier-matching`)
 
-Все мутирующие операции API используют уровень изоляции `READ COMMITTED`, таймауты `SET LOCAL lock_timeout = '2s'`, `SET LOCAL statement_timeout = '5s'`, единое время перехода `clock_timestamp()` **после** получения блокировок и строгий порядок блокировок **зона → смена → заказ**:
+Все мутирующие операции API используют `READ COMMITTED`, `SET LOCAL lock_timeout = '2s'`, `SET LOCAL statement_timeout = '5s'`, единое время `clock_timestamp()` **после** получения блокировок и строгий порядок блокировок **зона → смена → заказ**:
 
-1. **Открытие смены (`POST /shifts`):** проверить активность курьера и зоны; заблокировать строку зоны `FOR NO KEY UPDATE`; выполнить `INSERT INTO shifts`; записать событие `shift.opened` в `outbox`; `COMMIT`. Конфликт `one_open_shift` (`23505`) → `409`.
+1. **Открытие смены (`POST /shifts`):** проверить существование и `is_active = true` у курьера и зоны; заблокировать зону `FOR NO KEY UPDATE`; `INSERT INTO shifts`; `INSERT` `shift.opened` в `outbox`; `COMMIT`. Конфликт `one_open_shift` (`23505`) → `409`.
 2. **Закрытие смены (`POST /shifts/{id}/close`):** прочитать `zone_id` смены; заблокировать зону `FOR NO KEY UPDATE`, затем смену `FOR UPDATE`; перепроверить `closed_at IS NULL` (иначе `409`); проверить отсутствие активных заказов (`assigned`/`in_transit`) у `courier_id` во всех зонах (при наличии → `409`); установить `closed_at = clock_timestamp()`; записать `shift.closed` в `outbox`; `COMMIT`.
-3. **Создание заказа (`POST /orders`):** проверить существование `client_id` и существование + активность `zone_id`; вставить заказ (`status = 'created'`, `courier_id = NULL`, `created_at = updated_at = clock_timestamp()`); вставить запись в `order_status_history` (`previous_status = NULL, new_status = 'created'`); вставить `order.created` в `outbox`; `COMMIT`.
-4. **Редактирование заказа (`PATCH /orders/{id}`):** заблокировать зону `FOR NO KEY UPDATE`, затем заказ `FOR UPDATE`. Если в теле передан `zone_id` и он отличается от текущего (или передан для `created`/`assigned`) → `409 Conflict` (`API-11`), без изменений и событий. Редактирование `address`/`comment` разрешено только в статусе `created` (иначе `409`).
-5. **Получение (`pickup`) и вручение (`deliver`):** прочитать `zone_id` и `courier_id` заказа; заблокировать зону `FOR NO KEY UPDATE`, при `deliver` (и при необходимости `pickup`) — открытую смену курьера `FOR UPDATE`, затем заказ `FOR UPDATE`; перепроверить допустимость исходного статуса (`assigned` для `pickup`, `in_transit` для `deliver`) и совпадение `order.courier_id == request.courier_id` (иначе `409`). При `deliver` в той же транзакции обновить `shifts.last_released_at = ts` (где `ts = clock_timestamp()`), `orders.status = 'delivered'`, `orders.updated_at = ts`, вставить `order_status_history` и `outbox` (`order.delivered`).
-6. **Отмена (`cancel`):** прочитать `zone_id` и `courier_id` заказа. Если у заказа уже есть `courier_id`, блокируем `зона → открытая смена курьера → заказ`. Если первично `courier_id` был `NULL`, блокируем `зона → заказ`; если после блокировки заказа выяснилось, что за это время его успели назначить (`status = 'assigned'`), **нельзя** брать блокировку смены после заказа — откатываем попытку и повторяем с порядком `зона → смена → заказ` (до 3 попыток, как требует спецификация `courier-matching`). При `assigned → cancelled` сохраняем `courier_id`, обновляем `shifts.last_released_at = ts`, пишем `order_status_history` и `outbox` (`order.cancelled`).
+3. **Создание заказа (`POST /orders`):** проверить существование `client_id` и существование + `is_active = true` у `zone_id`; получить `ts = clock_timestamp()`; вставить заказ (`status = 'created'`, `courier_id = NULL`, `created_at = updated_at = ts`); вызвать `record_status_change(..., previous_status=None, new_status='created', actor_type='client', changed_at=ts)`; вставить `order.created` в `outbox`; `COMMIT`.
+4. **Редактирование заказа (`PATCH /orders/{id}`):** заблокировать зону `FOR NO KEY UPDATE`, затем заказ `FOR UPDATE`. Если в теле передан `zone_id` (в статусах `created` или `assigned`, или отличающийся от текущего) → `409 ZONE_CHANGE_FORBIDDEN` (`API-11`), без изменений и событий. Редактирование полей отправления (`address`, `weight_kg`, `priority`, `delivery_fee`, `recipient_name`, `recipient_phone`, `comment`) разрешено только в статусе `created` (иначе `409`).
+5. **Получение (`pickup`) и вручение (`deliver`):** прочитать `zone_id` и `courier_id` заказа; заблокировать зону `FOR NO KEY UPDATE`, при `deliver` — открытую смену курьера `FOR UPDATE`, затем заказ `FOR UPDATE`; перепроверить статус (`assigned` для `pickup`, `in_transit` для `deliver`) и совпадение `order.courier_id == request.courier_id` (иначе `409`). Получить `ts = clock_timestamp()`. При `deliver` в той же транзакции обновить `shifts.last_released_at = ts`, `orders.status = 'delivered'`, `orders.updated_at = ts`, вызвать `record_status_change` и вставить `order.delivered` в `outbox`.
+6. **Отмена (`cancel`):** прочитать `zone_id` и `courier_id` заказа. Если `courier_id` не `NULL`, блокируем `зона → открытая смена курьера → заказ`. Если первично `courier_id` был `NULL`, блокируем `зона → заказ`; если после блокировки заказ оказался уже `assigned`, откатываем попытку и повторяем в порядке `зона → смена → заказ` (до 3 попыток, как требует `courier-matching`). При `assigned → cancelled` сохраняем `courier_id`, обновляем `shifts.last_released_at = ts`, пишем `order_status_history` и `outbox` (`order.cancelled`).
 
 ---
 
@@ -170,9 +274,9 @@ erDiagram
 
 ### Общие правила пагинации, фильтрации и ошибок
 
-- **Пагинация** для всех списочных маршрутов (`GET /clients`, `GET /couriers`, `GET /zones`, `GET /shifts`, `GET /orders`):
+- **Единая пагинация (вариант А, предварительно поддержан PM)** для **всех** списочных маршрутов (`/clients`, `/couriers`, `/zones`, `/shifts`, `/orders`):
   - Query-параметры: `limit` (целое `1..100`, по умолчанию `20`), `offset` (целое `>= 0`, по умолчанию `0`).
-  - Единый формат ответа списков для новых ресурсов (`/shifts`, `/orders`):
+  - Единый формат ответа:
     ```json
     {
       "items": [],
@@ -181,7 +285,7 @@ erDiagram
       "offset": 0
     }
     ```
-  - Для существующих справочников (`/clients`, `/couriers`, `/zones`): чтобы не сломать тесты шага 1 (`tests/test_foundation.py`, где `GET /clients` ожидает JSON-массив `[item]`), предлагается **вынести на решение PM** (см. п. 2 раздела «Решения для PM»): либо перевести справочники на `{items, total, limit, offset}` с обновлением `test_foundation.py`, либо оставить массив и отдавать общее количество в заголовке `X-Total-Count` при наличии `limit`/`offset`.
+  - В рамках этой задачи обновляются существующие тесты `tests/test_foundation.py` под единый формат списков справочников.
 - **Единый формат ошибок API:**
   ```json
   {
@@ -208,22 +312,22 @@ erDiagram
     - `INVALID_STATUS_TRANSITION` — недопустимый переход статуса или повтор завершённого перехода;
     - `COURIER_MISMATCH` — попытка забрать/вручить заказ от имени чужого курьера;
     - `ZONE_CHANGE_FORBIDDEN` — попытка изменить `zone_id` существующего заказа (`API-11`);
-    - `INACTIVE_ENTITY` — попытка открыть смену/создать заказ для неактивной зоны или неактивного курьера;
+    - `INACTIVE_ENTITY` — попытка открыть смену/создать заказ для неактивной зоны или открыть смену для неактивного курьера;
     - `DUPLICATE_VALUE` — дубликат `phone` или `code`;
     - `ENTITY_IN_USE` — удаление справочника, на который ссылаются заказы/смены.
-  - `422 Unprocessable Entity` — ошибки валидации входных данных (пустой/пробельный адрес, невалидный `transport_type`, `limit < 1` или `limit > 100`, неверный тип поля).
+  - `422 Unprocessable Entity` — ошибки валидации входных данных (пустой/пробельный адрес, `weight_kg <= 0`, невалидный `priority`/`transport_type`, `limit < 1` или `limit > 100`, неверный тип поля).
 
 ### 1. Справочники (`/clients`, `/couriers`, `/zones`)
 
 - `POST /clients` — `{"name": "Иван Петров", "phone": "+79990001122", "email": "ivan@example.com"}` (`phone`, `email` опциональны).
-- `GET /clients` — фильтры: `q` (подстрока по имени/телефону), `limit`, `offset`.
+- `GET /clients` — фильтры: `q` (подстрока по имени/телефону), `limit`, `offset`. Ответ: `{items, total, limit, offset}`.
 - `GET /clients/{id}`, `PATCH /clients/{id}`, `DELETE /clients/{id}`.
 - `POST /couriers` — `{"name": "Алексей", "phone": "+79990002233", "transport_type": "bike", "is_active": true}` (`phone` опционален, `transport_type` по умолчанию `"foot"`, `is_active` по умолчанию `true`).
-- `GET /couriers` — фильтры: `is_active`, `transport_type`, `q`, `limit`, `offset`.
-- `GET /couriers/{id}`, `PATCH /couriers/{id}`, `DELETE /couriers/{id}`.
+- `GET /couriers` — фильтры: `is_active`, `transport_type`, `q`, `limit`, `offset`. Ответ: `{items, total, limit, offset}`.
+- `GET /couriers/{id}`, `PATCH /couriers/{id}` (включая мягкую деактивацию `is_active: false`), `DELETE /couriers/{id}`.
 - `POST /zones` — `{"name": "Центр", "code": "CENTER", "description": "Центральный район", "is_active": true}` (`code`, `description` опциональны, `is_active` по умолчанию `true`).
-- `GET /zones` — фильтры: `is_active`, `code`, `q`, `limit`, `offset`.
-- `GET /zones/{id}`, `PATCH /zones/{id}`, `DELETE /zones/{id}`.
+- `GET /zones` — фильтры: `is_active`, `code`, `q`, `limit`, `offset`. Ответ: `{items, total, limit, offset}`.
+- `GET /zones/{id}`, `PATCH /zones/{id}` (включая деактивацию `is_active: false` в drain mode), `DELETE /zones/{id}`.
 
 ### 2. Смены (`/shifts`)
 
@@ -235,9 +339,9 @@ erDiagram
 ### 3. Заказы и переходы (`/orders`)
 
 - `POST /orders` — создать заказ.
-- `GET /orders` — список заказов. Фильтры: `status` (допускает повтор параметра, напр. `?status=created&status=assigned`), `zone_id`, `client_id`, `courier_id`, `created_from` (ISO 8601), `created_to` (ISO 8601), `sort_by` (`created_at` | `updated_at` | `id`, по умолчанию `created_at`), `sort_order` (`asc` | `desc`, по умолчанию `desc`), `limit`, `offset`.
+- `GET /orders` — список заказов. Фильтры: `status` (допускает повтор параметра, напр. `?status=created&status=assigned`), `zone_id`, `client_id`, `courier_id`, `priority`, `created_from` (ISO 8601), `created_to` (ISO 8601), `sort_by` (`created_at` | `updated_at` | `id`, по умолчанию `created_at`), `sort_order` (`asc` | `desc`, по умолчанию `desc`), `limit`, `offset`.
 - `GET /orders/{order_id}` — получить заказ по ID.
-- `PATCH /orders/{order_id}` — изменить `address` и/или `comment` (только в `created`). Если передан `zone_id` — отказ `409 ZONE_CHANGE_FORBIDDEN` (`API-11`).
+- `PATCH /orders/{order_id}` — изменить характеристики отправления (`address`, `weight_kg`, `priority`, `delivery_fee`, `recipient_name`, `recipient_phone`, `comment`) в статусе `created`. Передача `zone_id` → `409 ZONE_CHANGE_FORBIDDEN` (`API-11`).
 - `GET /orders/{order_id}/history` — получить историю переходов статусов заказа (отсортирована по `changed_at ASC, id ASC`).
 - `POST /orders/{order_id}/pickup` — подтвердить получение заказа курьером (`assigned → in_transit`).
 - `POST /orders/{order_id}/deliver` — подтвердить вручение заказа курьером (`in_transit → delivered`).
@@ -290,6 +394,11 @@ erDiagram
   "client_id": 5,
   "zone_id": 2,
   "address": "ул. Светланская, д. 45, кв. 12",
+  "weight_kg": 2.5,
+  "priority": "urgent",
+  "delivery_fee": 350.00,
+  "recipient_name": "Мария Соколова",
+  "recipient_phone": "+79995554433",
   "comment": "Домофон 12"
 }
 ```
@@ -302,6 +411,11 @@ erDiagram
   "zone_id": 2,
   "courier_id": null,
   "address": "ул. Светланская, д. 45, кв. 12",
+  "weight_kg": 2.5,
+  "priority": "urgent",
+  "delivery_fee": 350.0,
+  "recipient_name": "Мария Соколова",
+  "recipient_phone": "+79995554433",
   "comment": "Домофон 12",
   "status": "created",
   "created_at": "2026-12-14T08:05:00.000000Z",
@@ -309,7 +423,7 @@ erDiagram
 }
 ```
 
-### Список заказов с фильтрацией и пагинацией — `GET /orders?zone_id=2&status=assigned&limit=10&offset=0`
+### Список заказов с фильтрацией и пагинацией — `GET /orders?zone_id=2&status=assigned&priority=urgent&limit=10&offset=0`
 
 Ответ `200 OK`:
 ```json
@@ -321,6 +435,11 @@ erDiagram
       "zone_id": 2,
       "courier_id": 1,
       "address": "ул. Светланская, д. 45, кв. 12",
+      "weight_kg": 2.5,
+      "priority": "urgent",
+      "delivery_fee": 350.0,
+      "recipient_name": "Мария Соколова",
+      "recipient_phone": "+79995554433",
       "comment": "Домофон 12",
       "status": "assigned",
       "created_at": "2026-12-14T08:05:00.000000Z",
@@ -350,6 +469,11 @@ erDiagram
   "zone_id": 2,
   "courier_id": 1,
   "address": "ул. Светланская, д. 45, кв. 12",
+  "weight_kg": 2.5,
+  "priority": "urgent",
+  "delivery_fee": 350.0,
+  "recipient_name": "Мария Соколова",
+  "recipient_phone": "+79995554433",
   "comment": "Домофон 12",
   "status": "in_transit",
   "created_at": "2026-12-14T08:05:00.000000Z",
@@ -389,6 +513,11 @@ erDiagram
   "zone_id": 2,
   "courier_id": 1,
   "address": "ул. Светланская, д. 45, кв. 12",
+  "weight_kg": 2.5,
+  "priority": "urgent",
+  "delivery_fee": 350.0,
+  "recipient_name": "Мария Соколова",
+  "recipient_phone": "+79995554433",
   "comment": "Домофон 12",
   "status": "cancelled",
   "created_at": "2026-12-14T08:05:00.000000Z",
@@ -470,7 +599,7 @@ erDiagram
 |---|---|---|
 | `shift.opened` | **Да** | `event_id`, `occurred_at`, `zone_id`, `shift_id`, `courier_id` |
 | `shift.closed` | Нет | `event_id`, `occurred_at`, `zone_id`, `shift_id`, `courier_id` |
-| `order.created` | **Да** | `event_id`, `occurred_at`, `zone_id`, `order_id`, `client_id`, `previous_status: null`, `new_status: "created"` |
+| `order.created` | **Да** | `event_id`, `occurred_at`, `zone_id`, `order_id`, `client_id`, `priority`, `weight_kg`, `delivery_fee`, `previous_status: null`, `new_status: "created"` |
 | `order.in_transit` | Нет | `event_id`, `occurred_at`, `zone_id`, `order_id`, `courier_id`, `previous_status: "assigned"`, `new_status: "in_transit"` |
 | `order.delivered` | **Да** | `event_id`, `occurred_at`, `zone_id`, `order_id`, `courier_id`, `shift_id`, `previous_status: "in_transit"`, `new_status: "delivered"` |
 | `order.cancelled` | **Да** (если `previous_status == "assigned"`) | `event_id`, `occurred_at`, `zone_id`, `order_id`, `courier_id` (`null` или ID), `shift_id` (`null` или ID), `previous_status`, `new_status: "cancelled"`, `reason` |
@@ -485,12 +614,13 @@ erDiagram
 
 | Проверка | Сценарий и ожидаемый результат |
 |---|---|
-| **API-01** | Применить миграции на чистой БД; создать клиента, курьера (с `transport_type`), зону (с `code`), открыть смену, создать заказ, прочитать/отредактировать, удалить неиспользуемый справочник; перезапустить приложение и убедиться в сохранности данных. |
-| **API-02** | Создать заказ с пустым/пробельным адресом (`422`) и неизвестной зоной (`404`); запросить несуществующий заказ (`404`); подтвердить `deliver` из `created` (`409`); вызвать `pickup` от имени другого курьера (`409`). Состояние, `order_status_history` и `outbox` не меняются. |
+| **API-01** | Применить миграции на чистой БД; создать клиента, курьера (с `transport_type`), зону (с `code`), открыть смену, создать заказ (с `weight_kg`, `priority`, `delivery_fee`), прочитать/отредактировать, удалить неиспользуемый справочник; перезапустить приложение и убедиться в сохранности данных. |
+| **API-02** | Создать заказ с пустым/пробельным адресом (`422`), `weight_kg <= 0` (`422`) и неизвестной зоной (`404`); запросить несуществующий заказ (`404`); подтвердить `deliver` из `created` (`409`); вызвать `pickup` от имени другого курьера (`409`). Состояние, `order_status_history` и `outbox` не меняются. |
 | **API-03 (unit)** | Проверить все разрешённые переходы (`created → assigned → in_transit → delivered`, `created/assigned → cancelled`) и запрещённые (включая переходы из `delivered` и `cancelled`). |
-| **Фильтрация, пагинация, история** | Создать несколько заказов в разных зонах и статусах; проверить фильтры `zone_id`, `status`, `courier_id`, `created_from`/`created_to`, пагинацию `limit`/`offset` и `total`. Проверить, что `GET /orders/{id}/history` возвращает полную хронологию переходов. |
+| **Фильтрация, пагинация, история** | Проверить единый формат `{items, total, limit, offset}` для `/clients`, `/couriers`, `/zones`, `/shifts`, `/orders`; проверить фильтры `zone_id`, `status`, `courier_id`, `priority`, `created_from`/`created_to`. Проверить, что `GET /orders/{id}/history` возвращает полную хронологию, включая системный переход `created → assigned`. |
+| **Деактивация курьера и зоны** | Деактивировать курьера с открытой сменой и активным заказом: активный заказ завершается, смена закрывается, но новая смена даёт `409 INACTIVE_ENTITY`, а `match_one` не назначает этому курьеру новый заказ. Деактивировать зону: новые заказы и смены дают `409 INACTIVE_ENTITY`, но уже созданный `created`-заказ назначается и доводится до `delivered`. |
 | **API-05 (закрытие смены)** | Попытаться закрыть смену курьера с активным заказом (`assigned` и `in_transit`) → `409 SHIFT_HAS_ACTIVE_ORDER`. Проверить конкурентную гонку `POST /shifts/{id}/close` против `match_one` в обоих порядках через `pg_blocking_pids`. |
-| **API-06 (откат outbox)** | Принудительно вызвать ошибку `INSERT` в реальный `outbox` внутри `POST /orders`, `deliver` и `cancel` → откатываются заказ, `order_status_history`, `shifts.last_released_at` и `outbox`. |
+| **API-06 (откат outbox)** | Принудительно вызвать ошибку `INSERT` в реальный `outbox` внутри `POST /orders`, `deliver`, `cancel` и `match_one` → откатываются заказ, `order_status_history`, `shifts.last_released_at` и `outbox`. |
 | **API-07 (отмена vs назначение)** | Гонка `POST /orders/{id}/cancel` и `match_one` в обоих порядках: при первой отмене `courier_id = NULL` и нет назначения; при первом назначении отмена сохраняет `courier_id` и обновляет `shifts.last_released_at`. |
 | **API-09 (отмена vs получение)** | Гонка `POST /orders/{id}/cancel` и `POST /orders/{id}/pickup` из `assigned` в обоих порядках: один переход успешен (`200`), второй получает `409`, в `order_status_history` и `outbox` ровно один переход. |
 | **API-10 (освобождение)** | Проверить, что `deliver` и отмена из `assigned` обновляют `shifts.last_released_at` через `clock_timestamp()`, а отмена из `created` и `pickup` не меняют его. |
@@ -502,21 +632,22 @@ erDiagram
 
 Все пункты ниже требуют первичного согласования Владислава Колмогорцева (по разделу «Что согласовать с Владиславом» в [AGENTS.md](../../AGENTS.md)):
 
-1. **Расширение сущностей предметной модели:** добавить `phone`/`email`/`created_at` в `clients`; `phone`/`transport_type` (`foot`/`bike`/`scooter`/`car`)/`is_active`/`created_at` в `couriers`; `code`/`description`/`is_active`/`created_at` в `zones`; `comment`/`updated_at` в `orders`. *Влияние:* справочники и заказы становятся полноценными для реального сценария и Swagger UI при сохранении 3НФ и обратной совместимости с шагом 1; неактивные зоны и курьеры не участвуют в новых заказах и сменах.
-2. **Формат списков и пагинации для справочников:** для `/orders` и `/shifts` используется `{items, total, limit, offset}`. Для уже существующих `/clients`, `/couriers`, `/zones` предлагается выбрать один из вариантов: **(А, рекомендуется)** перевести их на тот же формат `{items, total, limit, offset}` с обновлением `tests/test_foundation.py` для единообразия API, или **(Б)** оставить JSON-массив с заголовком `X-Total-Count`. *Влияние:* влияет на единообразие контракта для Swagger UI и симулятора (зона 3).
-3. **Таблица истории статусов (`order_status_history`) и маршрут `GET /orders/{id}/history`:** хранить каждый переход статуса отдельной строкой с `previous_status`, `new_status`, `courier_id`, `actor_type`, `reason`, `changed_at`. *Влияние:* обеспечивает аудит переходов в 3НФ без дублирования колонок дат в `orders`; потребует записи строки при `created → assigned` на стыке с `courier-matching`.
-4. **Контракт переходов и кодов ошибок для симулятора и клиентов:** маршруты `POST /orders/{id}/pickup`, `POST /orders/{id}/deliver`, `POST /orders/{id}/cancel`, `POST /shifts`, `POST /shifts/{id}/close`; единый JSON-формат ошибок `{error: {code, message, details}}`; возврат `409 Conflict` для недопустимых переходов, повторов, чужого курьера, закрытия занятой смены и смены зоны (`API-11`). *Влияние:* определяет интерфейс, по которому работает симулятор зоны 3 и приёмка `API-02`/`API-05`/`API-07`/`API-09`/`API-11`.
-5. **Состав бизнес-событий API для `outbox`:** `shift.opened`, `shift.closed`, `order.created`, `order.in_transit`, `order.delivered`, `order.cancelled` в едином формате (`schema_version = 1`), записываемые в одной транзакции с изменением состояния. *Влияние:* зона 2 подтверждает имена/схему и триггеры Consumer, зона 3 получает полный поток событий для ClickHouse.
+1. **Расширение сущностей предметной модели:** добавить `phone`/`email`/`created_at` в `clients`; `phone`/`transport_type` (`foot`/`bike`/`scooter`/`car`)/`is_active`/`created_at` в `couriers`; `code`/`description`/`is_active`/`created_at` в `zones`; `weight_kg`/`priority`/`delivery_fee`/`recipient_name`/`recipient_phone`/`comment`/`updated_at` в `orders`. *Влияние:* модель отражает реальную службу доставки с сохранением 3НФ и заделом под будущие усложнения (приоритет, ограничения по весу/транспорту, аналитика выручки).
+2. **Единая пагинация (вариант А):** все списки (`/clients`, `/couriers`, `/zones`, `/shifts`, `/orders`) возвращают `{items, total, limit, offset}` с обновлением `tests/test_foundation.py`. *Влияние:* единый предсказуемый контракт для Swagger UI и симулятора зоны 3.
+3. **Правила деактивации курьеров и зон:** для курьеров — мягкая деактивация (активный заказ завершается, новые смены запрещены с `409`, `match_one` исключает курьеров с `is_active = false`); для зон — режим доработки очереди (новые заказы/смены запрещены с `409`, существующая очередь дорабатывается `match_one`). *Влияние:* исключает зависшие заказы при закрытии зоны и позволяет экстренно отключать курьеров; требует учёта `couriers.is_active = true` в `match_one`.
+4. **Таблица истории статусов (`order_status_history`) и интеграция с `match_one`:** единая функция `record_status_change(cursor, ...)` записывает каждый переход (включая `created → assigned` в `match_one` с `actor_type = 'system'`) в той же транзакции PostgreSQL и с тем же `clock_timestamp()`, что и `outbox`; просмотр через `GET /orders/{id}/history`. *Влияние:* полная и атомарная история переходов в 3НФ.
+5. **Вынос пользователей, авторизации и RBAC в отдельную задачу:** не включать аутентификацию в текущий PR, оформить отдельной спецификацией `auth-rbac` после согласования базового API и симулятора. *Влияние:* сохраняет разумный размер PR и не блокирует работу зоны 3.
+6. **Контракт переходов, ошибок и событий `outbox`:** маршруты `/shifts`, `/shifts/{id}/close`, `/orders/{id}/pickup`, `/deliver`, `/cancel`, единый формат ошибок `{error: {code, message, details}}`, коды `409`, и 6 бизнес-событий (`shift.opened`, `shift.closed`, `order.created`, `order.in_transit`, `order.delivered`, `order.cancelled`). *Влияние:* задаёт стабильный интерфейс для симулятора зоны 3 и шины событий зоны 2.
 
 ---
 
 ## Решения и согласования
 
-Статус: редакция 1 на согласовании.
+Статус: редакция 2 на согласовании.
 
 | Кто | Что подтвердить | Ссылка / коммит |
 |---|---|---|
-| Программист 1 | Редакцию 1, расширение модели, контракты API и план проверок. | Ожидается |
+| Программист 1 | Редакцию 2, расширение модели, правила деактивации, архитектуру слоёв, контракты API и план проверок. | Ожидается |
 | Программист 2 | Схему и `revision` миграции `outbox`, имена и payload событий, интерфейс записи, цепочку миграций. | Ожидается |
-| Программист 3 | Контракт фильтрации заказов и маршрутов `pickup`/`deliver` для симулятора и формат событий для аналитики. | Ожидается |
-| Владислав Колмогорцев | Все пять решений для PM после согласований программистов (коммит с отметкой `Согласовано Владислав Колмогорцев`). | Ожидается |
+| Программист 3 | Контракт фильтрации заказов (`{items, total, limit, offset}`) и маршрутов `pickup`/`deliver` для симулятора, состав событий для аналитики. | Ожидается |
+| Владислав Колмогорцев | Все шесть решений для PM после согласований программистов (коммит с отметкой `Согласовано Владислав Колмогорцев`). | Ожидается |
