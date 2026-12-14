@@ -10,7 +10,9 @@ from delivery.db import connect
 
 
 class NameInput(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1)
+    ]
 
 
 class Entry(NameInput):
@@ -33,7 +35,10 @@ def catalog_router(table: str) -> APIRouter:
 
     @router.post("", status_code=201)
     def create(data: NameInput) -> Entry:
-        return query("INSERT INTO {} (name) VALUES (%s) RETURNING id, name", (data.name,))
+        return query(
+            "INSERT INTO {} (name) VALUES (%s) RETURNING id, name",
+            (data.name,),
+        )
 
     @router.get("")
     def list_entries() -> list[Entry]:
@@ -45,7 +50,10 @@ def catalog_router(table: str) -> APIRouter:
 
     @router.patch("/{id}")
     def rename(id: int, data: NameInput) -> Entry:
-        return query("UPDATE {} SET name = %s WHERE id = %s RETURNING id, name", (data.name, id))
+        return query(
+            "UPDATE {} SET name = %s WHERE id = %s RETURNING id, name",
+            (data.name, id),
+        )
 
     @router.delete("/{id}", status_code=204)
     def delete(id: int):
