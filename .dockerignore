@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!delivery/
+!migrations/
+!alembic.ini
+**/__pycache__/
+**/*.pyc
