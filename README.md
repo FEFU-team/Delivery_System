@@ -13,7 +13,7 @@
 
 ## Зоны ответственности
 
-Агенты реализуют задачи, а закреплённые за ними программисты проверяют изменения, воспроизводят ключевые сценарии и объясняют, как работает код. Если программист не понимает изменение, задача не выполнена. PM принимает работу системы целиком. [Правила для агентов](AGENTS.md).
+Программисты сами проектируют и пишут код в своих зонах, запускают проверки и объясняют решения на ревью. ИИ помогает разобраться в коде и документации, обсудить варианты, найти ошибки и проверить результат. PM согласует общие решения и принимает сквозной сценарий. [Правила для агентов](AGENTS.md).
 
 | Участник | За что отвечает |
 |---|---|
@@ -28,7 +28,7 @@
 
 ## Стартовое окружение
 
-Нужны Docker с Linux-контейнерами и Docker Compose. Сейчас в Compose описаны PostgreSQL, Kafka, ClickHouse и Airflow. API, обработчики событий и симулятор добавляются на этапах разработки.
+Нужны Docker с Linux-контейнерами и Docker Compose. Сейчас в Compose описаны PostgreSQL, Kafka, ClickHouse и Airflow. API справочников запускается отдельно по инструкции ниже.
 
 ```powershell
 docker compose config --quiet
@@ -48,3 +48,27 @@ docker compose ps
 База PostgreSQL — `delivery`, база ClickHouse — `delivery_analytics`, пользователь обеих баз — `delivery`. Airflow запускается в режиме standalone, использует собственную локальную SQLite для метаданных и выводит данные входа в `docker compose logs airflow`. DAG размещаются в `airflow/dags/`.
 
 Остановка с сохранением данных: `docker compose down`.
+
+## API справочников
+
+Из корня проекта в PowerShell запустите PostgreSQL и установите зависимости в окружение Python 3.12. Строка подключения ниже соответствует значениям Compose по умолчанию.
+
+```powershell
+docker compose up -d --wait postgres
+py -3.12 -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements-test.txt
+$env:DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
+.\.venv\Scripts\python -m alembic upgrade head
+.\.venv\Scripts\python -m uvicorn delivery.api:app --port 8000
+```
+
+Откройте [Swagger UI](http://localhost:8000/docs). Создайте зону запросом POST /zones с телом `{"name":"Центр"}`. Скопируйте id из ответа 201 и прочитайте запись через GET /zones/{id}. PATCH меняет название, DELETE удаляет свободную от ссылок запись.
+
+Интеграционные тесты создают и удаляют собственные временные схемы. В отдельном PowerShell из корня проекта выполните:
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
+.\.venv\Scripts\python -m pytest -q tests
+```
+
+Ожидаемый результат — пять пройденных тестов. Сценарии включают CRUD трёх справочников, ограничения заказов и конкуренцию двух открытых смен одного курьера.
