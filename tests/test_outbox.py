@@ -1,7 +1,8 @@
 """Integration checks for the outbox migration and insert function."""
+
 import os
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import psycopg2
@@ -24,13 +25,18 @@ def database(monkeypatch):
             cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             try:
                 monkeypatch.setenv("DATABASE_URL", url)
-                monkeypatch.setenv("PGOPTIONS", f"-c search_path={schema} -c statement_timeout=8000")
+                monkeypatch.setenv(
+                    "PGOPTIONS",
+                    f"-c search_path={schema} -c statement_timeout=8000",
+                )
                 config = Config("alembic.ini")
                 command.upgrade(config, "head")
                 command.upgrade(config, "head")
                 yield
             finally:
-                cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+                cur.execute(
+                    sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+                )
 
 
 def execute(query, params=()):
@@ -42,7 +48,7 @@ def execute(query, params=()):
 def test_outbox_schema_and_order(database):
     first_id = uuid4()
     second_id = uuid4()
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     execute(
         "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
         (str(first_id), "order.created", 1, occurred_at, "{}"),
@@ -67,7 +73,7 @@ def test_outbox_schema_and_order(database):
 
 def test_event_log_event_id_is_unique(database):
     event_id = uuid4()
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     insert = """
         INSERT INTO event_log (event_id, schema_version, event_type, zone_id, occurred_at, payload)
         VALUES (%s, 1, 'order.created', 1, %s, %s)
@@ -75,12 +81,19 @@ def test_event_log_event_id_is_unique(database):
     execute(insert, (str(event_id), occurred_at, "{}"))
     with pytest.raises(errors.UniqueViolation):
         execute(insert, (str(event_id), occurred_at, "{}"))
-    assert len(execute("SELECT event_id FROM event_log WHERE event_id = %s", (str(event_id),))) == 1
+    assert (
+        len(
+            execute(
+                "SELECT event_id FROM event_log WHERE event_id = %s", (str(event_id),)
+            )
+        )
+        == 1
+    )
 
 
 def test_insert_outbox_event_uses_caller_transaction(database):
     event_id = uuid4()
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     with closing(connect()) as conn, conn, conn.cursor() as cur:
         returned = insert_outbox_event(
             cur,
@@ -91,16 +104,26 @@ def test_insert_outbox_event_uses_caller_transaction(database):
             event_id=event_id,
         )
         assert returned == event_id
-        cur.execute("SELECT zone_id, occurred_at, payload, published_at FROM outbox WHERE event_id = %s", (str(event_id),))
-        assert cur.fetchone() == (7, occurred_at, {"order_id": 42, "client_id": 5}, None)
+        cur.execute(
+            "SELECT zone_id, occurred_at, payload, published_at FROM outbox WHERE event_id = %s",
+            (str(event_id),),
+        )
+        assert cur.fetchone() == (
+            7,
+            occurred_at,
+            {"order_id": 42, "client_id": 5},
+            None,
+        )
 
-    generated = execute("SELECT event_id FROM outbox WHERE event_type = %s", ("order.created",))
+    generated = execute(
+        "SELECT event_id FROM outbox WHERE event_type = %s", ("order.created",)
+    )
     assert UUID(str(generated[0][0])) == event_id
 
 
 def test_insert_outbox_event_does_not_commit(database):
     event_id = uuid4()
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     with closing(connect()) as conn:
         with conn.cursor() as cur:
             insert_outbox_event(
@@ -112,34 +135,36 @@ def test_insert_outbox_event_does_not_commit(database):
                 event_id=event_id,
             )
         conn.rollback()
-    assert execute("SELECT event_id FROM outbox WHERE event_id = %s", (str(event_id),)) == []
+    assert (
+        execute("SELECT event_id FROM outbox WHERE event_id = %s", (str(event_id),))
+        == []
+    )
 
 
 def test_insert_outbox_event_failure_rolls_back_business_change(database):
     event_id = uuid4()
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     execute(
         "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
         (str(event_id), "order.created", 1, occurred_at, "{}"),
     )
 
-    with closing(connect()) as conn:
-        with pytest.raises(errors.UniqueViolation):
-            with conn, conn.cursor() as cur:
-                cur.execute("INSERT INTO clients (name) VALUES ('rolled back')")
-                insert_outbox_event(
-                    cur,
-                    event_type="order.created",
-                    zone_id=1,
-                    payload={},
-                    occurred_at=occurred_at,
-                    event_id=event_id,
-                )
+    with closing(connect()) as conn, pytest.raises(errors.UniqueViolation):
+        with conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO clients (name) VALUES ('rolled back')")
+            insert_outbox_event(
+                cur,
+                event_type="order.created",
+                zone_id=1,
+                payload={},
+                occurred_at=occurred_at,
+                event_id=event_id,
+            )
     assert execute("SELECT id FROM clients WHERE name = 'rolled back'") == []
 
 
 def test_insert_outbox_event_generates_uuid(database):
-    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc)
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     with closing(connect()) as conn, conn, conn.cursor() as cur:
         event_id = insert_outbox_event(
             cur,
@@ -149,7 +174,9 @@ def test_insert_outbox_event_generates_uuid(database):
             occurred_at=occurred_at,
         )
         assert isinstance(event_id, UUID)
-        cur.execute("SELECT event_id, payload FROM outbox WHERE event_id = %s", (str(event_id),))
+        cur.execute(
+            "SELECT event_id, payload FROM outbox WHERE event_id = %s", (str(event_id),)
+        )
         stored_id, payload = cur.fetchone()
         assert UUID(str(stored_id)) == event_id
         assert payload == {"shift_id": 9, "courier_id": 2}
