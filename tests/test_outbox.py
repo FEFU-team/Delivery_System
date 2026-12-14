@@ -22,7 +22,9 @@ def database(monkeypatch):
     with closing(psycopg2.connect(url)) as admin:
         admin.autocommit = True
         with admin.cursor() as cur:
-            cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            schema_identifier = sql.Identifier(schema)
+            create_schema = sql.SQL("CREATE SCHEMA {}")
+            cur.execute(create_schema.format(schema_identifier))
             try:
                 monkeypatch.setenv("DATABASE_URL", url)
                 monkeypatch.setenv(
@@ -34,9 +36,8 @@ def database(monkeypatch):
                 command.upgrade(config, "head")
                 yield
             finally:
-                cur.execute(
-                    sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
-                )
+                drop_schema = sql.SQL("DROP SCHEMA {} CASCADE")
+                cur.execute(drop_schema.format(schema_identifier))
 
 
 def execute(query, params=()):
@@ -50,11 +51,13 @@ def test_outbox_schema_and_order(database):
     second_id = uuid4()
     occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     execute(
-        "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
+        "INSERT INTO outbox (event_id, event_type, zone_id, "
+        "occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
         (str(first_id), "order.created", 1, occurred_at, "{}"),
     )
     execute(
-        "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
+        "INSERT INTO outbox (event_id, event_type, zone_id, "
+        "occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
         (str(second_id), "order.created", 1, occurred_at, "{}"),
     )
 
@@ -62,11 +65,13 @@ def test_outbox_schema_and_order(database):
     assert rows[0][0] < rows[1][0]
     assert [UUID(str(row[1])) for row in rows] == [first_id, second_id]
     assert execute(
-        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'outbox_unpublished'"
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+        "AND indexname = 'outbox_unpublished'"
     )[0][0].endswith("WHERE (published_at IS NULL)")
     with pytest.raises(errors.UniqueViolation):
         execute(
-            "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
+            "INSERT INTO outbox (event_id, event_type, zone_id, "
+            "occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
             (str(first_id), "order.created", 1, occurred_at, "{}"),
         )
 
@@ -75,7 +80,8 @@ def test_event_log_event_id_is_unique(database):
     event_id = uuid4()
     occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     insert = """
-        INSERT INTO event_log (event_id, schema_version, event_type, zone_id, occurred_at, payload)
+        INSERT INTO event_log (event_id, schema_version, event_type, zone_id,
+        occurred_at, payload)
         VALUES (%s, 1, 'order.created', 1, %s, %s)
     """
     execute(insert, (str(event_id), occurred_at, "{}"))
@@ -84,7 +90,8 @@ def test_event_log_event_id_is_unique(database):
     assert (
         len(
             execute(
-                "SELECT event_id FROM event_log WHERE event_id = %s", (str(event_id),)
+                "SELECT event_id FROM event_log WHERE event_id = %s",
+                (str(event_id),),
             )
         )
         == 1
@@ -105,7 +112,8 @@ def test_insert_outbox_event_uses_caller_transaction(database):
         )
         assert returned == event_id
         cur.execute(
-            "SELECT zone_id, occurred_at, payload, published_at FROM outbox WHERE event_id = %s",
+            "SELECT zone_id, occurred_at, payload, published_at "
+            "FROM outbox WHERE event_id = %s",
             (str(event_id),),
         )
         assert cur.fetchone() == (
@@ -135,17 +143,16 @@ def test_insert_outbox_event_does_not_commit(database):
                 event_id=event_id,
             )
         conn.rollback()
-    assert (
-        execute("SELECT event_id FROM outbox WHERE event_id = %s", (str(event_id),))
-        == []
-    )
+    query = "SELECT event_id FROM outbox WHERE event_id = %s"
+    assert execute(query, (str(event_id),)) == []
 
 
 def test_insert_outbox_event_failure_rolls_back_business_change(database):
     event_id = uuid4()
     occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     execute(
-        "INSERT INTO outbox (event_id, event_type, zone_id, occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
+        "INSERT INTO outbox (event_id, event_type, zone_id, "
+        "occurred_at, payload) VALUES (%s, %s, %s, %s, %s)",
         (str(event_id), "order.created", 1, occurred_at, "{}"),
     )
 
@@ -175,7 +182,8 @@ def test_insert_outbox_event_generates_uuid(database):
         )
         assert isinstance(event_id, UUID)
         cur.execute(
-            "SELECT event_id, payload FROM outbox WHERE event_id = %s", (str(event_id),)
+            "SELECT event_id, payload FROM outbox WHERE event_id = %s",
+            (str(event_id),),
         )
         stored_id, payload = cur.fetchone()
         assert UUID(str(stored_id)) == event_id
