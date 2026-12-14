@@ -133,3 +133,7 @@ insert_outbox_event(
 Согласовано Владислав Колмогорцев
 
 14 декабря 2026 года согласованы все четыре решения редакции 1 (`bd1cdf9`). Замечаний по спецификации нет. Реализацию и результаты проверок Владислав рассмотрит в открытом PR в `develop`.
+
+## Связанные спецификации
+
+[Подбор курьера](https://github.com/FEFU-team/Delivery_System/blob/842c945b200dae1633dff6ea8107eba6578e644f/docs/specs/courier-matching.md) · [API заказов и смен](https://github.com/FEFU-team/Delivery_System/blob/09afea09e83ebb9fe0177e46fc1149553bc9a15b/docs/specs/orders-shifts-api.md)
