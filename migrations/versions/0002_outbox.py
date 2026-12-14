@@ -18,7 +18,9 @@ def upgrade():
             published_at timestamptz
         )
     """)
-    op.execute("CREATE INDEX outbox_unpublished ON outbox (id) WHERE published_at IS NULL")
+    index_sql = "CREATE INDEX outbox_unpublished "
+    index_sql += "ON outbox (id) WHERE published_at IS NULL"
+    op.execute(index_sql)
     op.execute("""
         CREATE TABLE event_log (
             event_id uuid PRIMARY KEY,
