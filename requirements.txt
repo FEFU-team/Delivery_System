@@ -4,3 +4,4 @@ psycopg2-binary>=2.9,<3
 alembic>=1.14,<2
 SQLAlchemy>=2,<3
 simplejson>=3.19,<4
+confluent-kafka>=2.16,<3
