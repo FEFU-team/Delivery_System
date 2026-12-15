@@ -130,7 +130,9 @@ def test_insert_outbox_event_uses_caller_transaction(database):
     assert UUID(str(generated[0][0])) == event_id
 
 
-def test_order_created_with_decimal_commits_order_and_outbox_together(database):
+def test_order_created_with_decimal_commits_order_and_outbox_together(
+    database,
+):
     occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
     weight_kg = Decimal("2.500")
     delivery_fee = Decimal("350.00")
@@ -140,7 +142,9 @@ def test_order_created_with_decimal_commits_order_and_outbox_together(database):
             "INSERT INTO clients (name) VALUES ('decimal client') RETURNING id"
         )
         client_id = cur.fetchone()[0]
-        cur.execute("INSERT INTO zones (name) VALUES ('decimal zone') RETURNING id")
+        cur.execute(
+            "INSERT INTO zones (name) VALUES ('decimal zone') RETURNING id"
+        )
         zone_id = cur.fetchone()[0]
         cur.execute(
             "INSERT INTO orders (client_id, zone_id, address) "
