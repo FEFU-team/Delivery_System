@@ -3,6 +3,7 @@
 import os
 from contextlib import closing
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import psycopg2
@@ -127,6 +128,52 @@ def test_insert_outbox_event_uses_caller_transaction(database):
         "SELECT event_id FROM outbox WHERE event_type = %s", ("order.created",)
     )
     assert UUID(str(generated[0][0])) == event_id
+
+
+def test_order_created_with_decimal_commits_order_and_outbox_together(database):
+    occurred_at = datetime(2026, 12, 14, 8, 5, tzinfo=UTC)
+    weight_kg = Decimal("2.500")
+    delivery_fee = Decimal("350.00")
+
+    with closing(connect()) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO clients (name) VALUES ('decimal client') RETURNING id"
+        )
+        client_id = cur.fetchone()[0]
+        cur.execute("INSERT INTO zones (name) VALUES ('decimal zone') RETURNING id")
+        zone_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO orders (client_id, zone_id, address) "
+            "VALUES (%s, %s, 'Decimal test address') RETURNING id",
+            (client_id, zone_id),
+        )
+        order_id = cur.fetchone()[0]
+        event_id = insert_outbox_event(
+            cur,
+            event_type="order.created",
+            zone_id=zone_id,
+            occurred_at=occurred_at,
+            payload={
+                "order_id": order_id,
+                "client_id": client_id,
+                "priority": "urgent",
+                "weight_kg": weight_kg,
+                "delivery_fee": delivery_fee,
+                "previous_status": None,
+                "new_status": "created",
+            },
+        )
+
+    assert execute("SELECT status FROM orders WHERE id = %s", (order_id,)) == [
+        ("created",)
+    ]
+    stored = execute(
+        "SELECT jsonb_typeof(payload->'weight_kg'), payload->>'weight_kg', "
+        "jsonb_typeof(payload->'delivery_fee'), payload->>'delivery_fee' "
+        "FROM outbox WHERE event_id = %s",
+        (str(event_id),),
+    )
+    assert stored == [("number", str(weight_kg), "number", str(delivery_fee))]
 
 
 def test_insert_outbox_event_does_not_commit(database):
