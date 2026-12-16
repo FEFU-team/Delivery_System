@@ -2,7 +2,6 @@ import math
 import os
 from urllib.parse import urlsplit
 
-
 API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
 
 POLL_INTERVAL = float(os.getenv("POLL_INTERVAL", "5"))

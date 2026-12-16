@@ -23,6 +23,7 @@ class DeliveryAPI:
         self.conflict = False
         self.offline = False
         self.release_second = False
+        self.delivered = asyncio.Event()
 
     def __call__(self, request):
         self.requests.append(request)
@@ -69,6 +70,8 @@ class DeliveryAPI:
             )
         order["status"] = "in_transit" if action == "pickup" else "delivered"
         self.history.append((order_id, action))
+        if action == "deliver":
+            self.delivered.set()
         if self.release_second and order_id == 1 and action == "deliver":
             self.orders[2].update(status="assigned", courier_id=1)
         if action == self.lose_response:
@@ -203,8 +206,8 @@ def test_parallel_orders_and_shutdown(monkeypatch):
         runner = asyncio.create_task(sim.run())
         try:
             async with asyncio.timeout(2):
-                while server.orders[2]["status"] != "delivered":
-                    await asyncio.sleep(0.001)
+                await server.delivered.wait()
+            assert server.orders[2]["status"] == "delivered"
             assert server.orders[1]["status"] == "assigned"
         finally:
             runner.cancel()

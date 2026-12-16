@@ -64,10 +64,45 @@ $env:DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
 
 Откройте [Swagger UI](http://localhost:8000/docs). Создайте зону запросом POST /zones с телом `{"name":"Центр"}`. Скопируйте id из ответа 201 и прочитайте запись через GET /zones/{id}. PATCH меняет название, DELETE удаляет свободную от ссылок запись.
 
-Интеграционные тесты создают и удаляют собственные временные схемы. В отдельном PowerShell из корня проекта выполните:
+## Проверки перед push
+
+После установки зависимостей и запуска PostgreSQL выполните команды из корня проекта в PowerShell. Для тестов нужна локальная тестовая БД. Тесты создают и удаляют собственные временные схемы.
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
+.\.venv\Scripts\python -m pip install ruff==0.12.12
+.\.venv\Scripts\python -m ruff check .
+.\.venv\Scripts\python -m ruff format --check .
+.\.venv\Scripts\python -m pytest -q -ra tests
+```
+
+Ruff проверяет стиль PEP 8 (79 символов), ошибки Python, порядок импортов и типичные дефекты (flake8-bugbear). Для автоматических исправлений используй `ruff check --fix .` и `ruff format .` из виртуального окружения. Проверь diff, исправь оставшиеся ошибки вручную и повтори все проверки. Пропуски тестов разбери по отчёту `-ra`.
+
+В [настройках Ruff](ruff.toml) также задан предел цикломатической сложности функции — 10. Если превышен лимит, выдели самостоятельные шаги и проверь их тестами. Линтер ищет ошибки в маршрутах FastAPI, блокирующие операции в асинхронном коде, даты без часового пояса, слишком широкий перехват исключений, ошибки логирования, HTTP-запросы без таймаута, отключённую проверку TLS и лишние `noqa`.
+
+При открытии и обновлении PR в `develop` и `main` параллельно стартуют обязательные проверки `lint` и `test-and-build`. Вторая применяет миграции к PostgreSQL 17, запускает весь каталог `tests/`, собирает Docker-образ и проверяет ответы API. Ошибки линтера не мешают увидеть результаты тестов в том же запуске.
+
+## Автоматический подбор курьера
+
+Модуль `delivery/matching.py` предоставляет синхронную функцию `match_one(zone_id: int) -> MatchResult`, которую вызывает Consumer после событий создания заказа, открытия смены, вручения или отмены назначенного заказа.
+
+За одну транзакцию PostgreSQL (`READ COMMITTED`, `lock_timeout = 2s`, `statement_timeout = 5s`, порядок блокировок `зона → смена → заказ`) функция выбирает старейший ожидающий заказ зоны по `(created_at, id)` и свободного курьера с наибольшим простоем по `(COALESCE(shifts.last_released_at, shifts.opened_at), courier_id)`, обновляет заказ на `assigned` и записывает событие `order.assigned` в `outbox`.
+
+Возвращаемые статусы `MatchResult.status`:
+- `assigned` — назначена одна пара (`zone_id`, `order_id`, `courier_id`, `shift_id`, `event_id`);
+- `no_order` — ожидающих заказов в зоне нет;
+- `no_courier` — свободного курьера нет, заказ остаётся `created`.
+
+Ошибки (`ValueError` при невалидном `zone_id`, `ZoneNotFound`, `MatchingRetryExhausted` после 3 неудачных попыток, таймауты и ошибки БД) выбрасываются как исключения, а не возвращаются в `MatchResult.status`.
+
+Проверка модуля подбора (unit и интеграционные тесты на PostgreSQL 17):
+
+```powershell
+.\.venv\Scripts\python -m ruff check .
+.\.venv\Scripts\python -m ruff format --check .
+.\.venv\Scripts\python -m pytest -q tests/test_matching_unit.py
+$env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
+.\.venv\Scripts\python -m pytest -q tests/test_matching_postgres.py
 .\.venv\Scripts\python -m pytest -q tests
 ```
 
