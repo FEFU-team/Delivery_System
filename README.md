@@ -64,11 +64,16 @@ $env:DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
 
 Откройте [Swagger UI](http://localhost:8000/docs). Создайте зону запросом POST /zones с телом `{"name":"Центр"}`. Скопируйте id из ответа 201 и прочитайте запись через GET /zones/{id}. PATCH меняет название, DELETE удаляет свободную от ссылок запись.
 
-Интеграционные тесты создают и удаляют собственные временные схемы. В отдельном PowerShell из корня проекта выполните:
+## Проверки перед push
+
+После установки зависимостей и запуска PostgreSQL выполните команды из корня проекта в PowerShell. Для тестов нужна локальная тестовая БД. Тесты создают и удаляют собственные временные схемы.
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
-.\.venv\Scripts\python -m pytest -q tests
+.\.venv\Scripts\python -m pip install ruff==0.12.12
+.\.venv\Scripts\python -m ruff check .
+.\.venv\Scripts\python -m ruff format --check .
+.\.venv\Scripts\python -m pytest -q -ra tests
 ```
 
 Ожидаемый результат — пять пройденных тестов. Сценарии включают CRUD трёх справочников, ограничения заказов и конкуренцию двух открытых смен одного курьера.

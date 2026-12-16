@@ -130,6 +130,25 @@ def test_order_constraints(references):
         assert execute(f"SELECT count(*) FROM {table}")[0] > 0
 
 
+def test_failed_assignment_keeps_order_available(references):
+    (order_id,) = execute(
+        "INSERT INTO orders(client_id,zone_id,address) "
+        "VALUES (1,1,'Street') RETURNING id"
+    )
+    assign = (
+        "UPDATE orders SET status='assigned', courier_id=%s "
+        "WHERE id=%s AND status='created'"
+    )
+    state = "SELECT status, courier_id FROM orders WHERE id=%s"
+    with pytest.raises(errors.ForeignKeyViolation):
+        execute(assign, (999, order_id))
+    assert execute(state, (order_id,)) == ("created", None)
+
+    execute("INSERT INTO shifts(courier_id,zone_id) VALUES (1,1)")
+    execute(assign, (1, order_id))
+    assert execute(state, (order_id,)) == ("assigned", 1)
+
+
 def test_concurrent_shifts(references, monkeypatch):
     monkeypatch.setenv("PGCONNECT_TIMEOUT", "3")
     execute(
