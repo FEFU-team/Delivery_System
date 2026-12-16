@@ -93,8 +93,16 @@ def test_order_constraints(references):
         "RETURNING id,status,courier_id"
     )
     assert order[1:] == ("created", None)
-    for status in ("assigned", "in_transit", "delivered"):
-        execute(base, (status, 1))
+    execute(
+        "INSERT INTO couriers(id,name) OVERRIDING SYSTEM VALUE "
+        "VALUES (2,'Two')"
+    )
+    for status, courier in (
+        ("assigned", 1),
+        ("in_transit", 2),
+        ("delivered", 1),
+    ):
+        execute(base, (status, courier))
         with pytest.raises(errors.CheckViolation):
             execute(base, (status, None))
         with pytest.raises(errors.CheckViolation):
