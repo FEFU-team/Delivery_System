@@ -153,6 +153,122 @@ def _find_best_courier(cursor, zone_id: int) -> tuple[int, int] | None:
     return (row[0], row[1]) if row is not None else None
 
 
+def _lock_and_verify_shift(
+    cursor, zone_id: int, shift_id: int, courier_id: int
+) -> bool:
+    cursor.execute(
+        """
+        SELECT zone_id, courier_id, closed_at
+        FROM shifts
+        WHERE id = %s
+        FOR UPDATE
+        """,
+        (shift_id,),
+    )
+    row = cursor.fetchone()
+    if (
+        row is None
+        or row[0] != zone_id
+        or row[1] != courier_id
+        or row[2] is not None
+    ):
+        return False
+    return _find_best_courier(cursor, zone_id) == (shift_id, courier_id)
+
+
+def _lock_and_verify_order(cursor, zone_id: int, order_id: int) -> bool:
+    cursor.execute(
+        """
+        SELECT zone_id, status, courier_id
+        FROM orders
+        WHERE id = %s
+        FOR UPDATE
+        """,
+        (order_id,),
+    )
+    row = cursor.fetchone()
+    if (
+        row is None
+        or row[0] != zone_id
+        or row[1] != "created"
+        or row[2] is not None
+    ):
+        return False
+    return _find_oldest_waiting_order(cursor, zone_id) == order_id
+
+
+def _try_match_once(conn, zone_id: int) -> MatchResult | None:
+    with conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = %s", (LOCK_TIMEOUT,))
+        cur.execute("SET LOCAL statement_timeout = %s", (STATEMENT_TIMEOUT,))
+
+        cur.execute(
+            "SELECT id FROM zones WHERE id = %s FOR NO KEY UPDATE",
+            (zone_id,),
+        )
+        if cur.fetchone() is None:
+            conn.rollback()
+            raise ZoneNotFound(zone_id)
+
+        order_id = _find_oldest_waiting_order(cur, zone_id)
+        if order_id is None:
+            conn.rollback()
+            return MatchResult(status="no_order", zone_id=zone_id)
+
+        candidate = _find_best_courier(cur, zone_id)
+        if candidate is None:
+            conn.rollback()
+            return MatchResult(
+                status="no_courier",
+                zone_id=zone_id,
+                order_id=order_id,
+            )
+        shift_id, courier_id = candidate
+
+        if not _lock_and_verify_shift(cur, zone_id, shift_id, courier_id):
+            conn.rollback()
+            return None
+
+        if not _lock_and_verify_order(cur, zone_id, order_id):
+            conn.rollback()
+            return None
+
+        cur.execute("SELECT clock_timestamp()")
+        occurred_at = cur.fetchone()[0]
+
+        cur.execute(
+            """
+            UPDATE orders
+            SET courier_id = %s, status = 'assigned'
+            WHERE id = %s
+            """,
+            (courier_id, order_id),
+        )
+        event_id = insert_outbox_event(
+            cur,
+            event_type="order.assigned",
+            zone_id=zone_id,
+            payload={
+                "order_id": order_id,
+                "courier_id": courier_id,
+                "shift_id": shift_id,
+                "previous_status": "created",
+                "new_status": "assigned",
+            },
+            occurred_at=occurred_at,
+        )
+
+    conn.commit()
+    return MatchResult(
+        status="assigned",
+        zone_id=zone_id,
+        order_id=order_id,
+        courier_id=courier_id,
+        shift_id=shift_id,
+        event_id=event_id,
+    )
+
+
 def match_one(zone_id: int) -> MatchResult:
     """Assign the oldest waiting order in a zone to the longest-idle courier.
 
@@ -164,119 +280,7 @@ def match_one(zone_id: int) -> MatchResult:
     with closing(connect()) as conn:
         for _attempt in range(MAX_ATTEMPTS):
             try:
-                with conn.cursor() as cur:
-                    cur.execute("SET LOCAL lock_timeout = %s", (LOCK_TIMEOUT,))
-                    cur.execute(
-                        "SET LOCAL statement_timeout = %s",
-                        (STATEMENT_TIMEOUT,),
-                    )
-
-                    cur.execute(
-                        "SELECT id FROM zones WHERE id = %s FOR NO KEY UPDATE",
-                        (zone_id,),
-                    )
-                    if cur.fetchone() is None:
-                        conn.rollback()
-                        raise ZoneNotFound(zone_id)
-
-                    order_id = _find_oldest_waiting_order(cur, zone_id)
-                    if order_id is None:
-                        conn.rollback()
-                        return MatchResult(status="no_order", zone_id=zone_id)
-
-                    candidate = _find_best_courier(cur, zone_id)
-                    if candidate is None:
-                        conn.rollback()
-                        return MatchResult(
-                            status="no_courier",
-                            zone_id=zone_id,
-                            order_id=order_id,
-                        )
-                    shift_id, courier_id = candidate
-
-                    cur.execute(
-                        """
-                        SELECT zone_id, courier_id, closed_at
-                        FROM shifts
-                        WHERE id = %s
-                        FOR UPDATE
-                        """,
-                        (shift_id,),
-                    )
-                    shift_row = cur.fetchone()
-                    if (
-                        shift_row is None
-                        or shift_row[0] != zone_id
-                        or shift_row[1] != courier_id
-                        or shift_row[2] is not None
-                    ):
-                        conn.rollback()
-                        continue
-
-                    if _find_best_courier(cur, zone_id) != (
-                        shift_id,
-                        courier_id,
-                    ):
-                        conn.rollback()
-                        continue
-
-                    cur.execute(
-                        """
-                        SELECT zone_id, status, courier_id
-                        FROM orders
-                        WHERE id = %s
-                        FOR UPDATE
-                        """,
-                        (order_id,),
-                    )
-                    order_row = cur.fetchone()
-                    if (
-                        order_row is None
-                        or order_row[0] != zone_id
-                        or order_row[1] != "created"
-                        or order_row[2] is not None
-                    ):
-                        conn.rollback()
-                        continue
-
-                    if _find_oldest_waiting_order(cur, zone_id) != order_id:
-                        conn.rollback()
-                        continue
-
-                    cur.execute("SELECT clock_timestamp()")
-                    occurred_at = cur.fetchone()[0]
-
-                    cur.execute(
-                        """
-                        UPDATE orders
-                        SET courier_id = %s, status = 'assigned'
-                        WHERE id = %s
-                        """,
-                        (courier_id, order_id),
-                    )
-                    event_id = insert_outbox_event(
-                        cur,
-                        event_type="order.assigned",
-                        zone_id=zone_id,
-                        payload={
-                            "order_id": order_id,
-                            "courier_id": courier_id,
-                            "shift_id": shift_id,
-                            "previous_status": "created",
-                            "new_status": "assigned",
-                        },
-                        occurred_at=occurred_at,
-                    )
-
-                conn.commit()
-                return MatchResult(
-                    status="assigned",
-                    zone_id=zone_id,
-                    order_id=order_id,
-                    courier_id=courier_id,
-                    shift_id=shift_id,
-                    event_id=event_id,
-                )
+                result = _try_match_once(conn, zone_id)
             except errors.UniqueViolation as exc:
                 conn.rollback()
                 if exc.diag.constraint_name == ACTIVE_ORDER_INDEX:
@@ -285,5 +289,7 @@ def match_one(zone_id: int) -> MatchResult:
             except Exception:
                 conn.rollback()
                 raise
+            if result is not None:
+                return result
 
     raise MatchingRetryExhausted(zone_id, MAX_ATTEMPTS)
