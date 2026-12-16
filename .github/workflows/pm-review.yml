@@ -1,0 +1,26 @@
+name: Request PM review
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, ready_for_review, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  request-pm:
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["ForesterNo1","fluoixcore","Gordeytt"]'), github.event.pull_request.user.login) &&
+      !contains(github.event.pull_request.requested_reviewers.*.login, 'vladStar223')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request review from Vladislav
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/requested_reviewers" \
+            -f 'reviewers[]=vladStar223' --silent
