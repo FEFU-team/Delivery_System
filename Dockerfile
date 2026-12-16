@@ -3,6 +3,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY delivery/ delivery/
+COPY simulator/ simulator/
 COPY alembic.ini .
 COPY migrations/ migrations/
 USER 10001:10001
