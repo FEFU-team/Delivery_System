@@ -164,6 +164,68 @@ def test_migration_constraints_indexes_and_duplicate_guard(monkeypatch):
                 cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
 
 
+def test_migration_blocks_open_shift_with_unknown_release_history(
+    monkeypatch,
+):
+    url = os.environ["TEST_DATABASE_URL"]
+    schema = "matching_idle_" + uuid4().hex
+    with closing(psycopg2.connect(url)) as admin:
+        admin.autocommit = True
+        with admin.cursor() as cur:
+            ident = sql.Identifier(schema)
+            cur.execute(sql.SQL("CREATE SCHEMA {}").format(ident))
+            try:
+                monkeypatch.setenv("DATABASE_URL", url)
+                monkeypatch.setenv(
+                    "PGOPTIONS",
+                    f"-c search_path={schema} -c statement_timeout=8000",
+                )
+                config = Config("alembic.ini")
+                command.upgrade(config, "0002_outbox")
+                _seed_catalog(
+                    client_ids=(1,), zone_ids=(1,), courier_ids=(1, 2)
+                )
+                # Courier 1 opened shift 3h ago and delivered an order 1h ago.
+                # Courier 2 opened shift 2h ago and took no orders.
+                execute(
+                    "INSERT INTO shifts (id, courier_id, zone_id, opened_at) "
+                    "OVERRIDING SYSTEM VALUE VALUES "
+                    "(10, 1, 1, %s), (20, 2, 1, %s)",
+                    (_ts(-180), _ts(-120)),
+                )
+                execute(
+                    "INSERT INTO orders "
+                    "(client_id, zone_id, courier_id, address, status, "
+                    "created_at) VALUES "
+                    "(1, 1, 1, 'Delivered St', 'delivered', %s), "
+                    "(1, 1, NULL, 'Unassigned Cancel', 'cancelled', %s)",
+                    (_ts(-60), _ts(-50)),
+                )
+                with pytest.raises(InternalError) as exc:
+                    command.upgrade(config, "head")
+                assert "shift_id=10" in str(exc.value)
+                assert "courier_id=1" in str(exc.value)
+
+                # Closing shift 10 resolves the unknown open-shift history.
+                execute(
+                    "UPDATE shifts SET closed_at = %s WHERE id = 10",
+                    (_ts(-30),),
+                )
+                command.upgrade(config, "head")
+
+                waiting_id = execute(
+                    "INSERT INTO orders (client_id, zone_id, address) "
+                    "VALUES (1, 1, 'Next Order') RETURNING id"
+                )[0][0]
+                res = match_one(1)
+                assert res.status == "assigned"
+                assert res.order_id == waiting_id
+                assert res.courier_id == 2
+                assert res.shift_id == 20
+            finally:
+                cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
+
+
 def test_match_one_zone_not_found_no_order_no_courier(database):
     with pytest.raises(ZoneNotFound):
         match_one(999)
@@ -364,7 +426,7 @@ def test_direct_concurrent_write_blocked_by_unique_index(database):
         )
 
 
-def test_concurrent_fifo_queue_waits_for_zone_lock(database, monkeypatch):
+def test_concurrent_fifo_two_match_one_commit(database, monkeypatch):
     _seed_catalog(client_ids=(1,), zone_ids=(1,), courier_ids=(1, 2))
     execute(
         "INSERT INTO shifts (courier_id, zone_id, opened_at) VALUES "
@@ -379,36 +441,150 @@ def test_concurrent_fifo_queue_waits_for_zone_lock(database, monkeypatch):
     )
 
     real_connect = connect
-    second_pid_holder: list[int] = []
-    pid_ready = threading.Event()
+    real_insert_outbox = matching.insert_outbox_event
+    pids: list[int] = []
+    pids_lock = threading.Lock()
+    first_pid_ready = threading.Event()
+    second_pid_ready = threading.Event()
+    first_before_commit = threading.Event()
+    release_first = threading.Event()
 
     def tracking_connect():
         conn = real_connect()
-        second_pid_holder.append(conn.get_backend_pid())
-        pid_ready.set()
+        with pids_lock:
+            pids.append(conn.get_backend_pid())
+            if len(pids) == 1:
+                first_pid_ready.set()
+            elif len(pids) == 2:
+                second_pid_ready.set()
         return conn
 
+    held = {"done": False}
+
+    def holding_outbox(cursor, **kwargs):
+        event_id = real_insert_outbox(cursor, **kwargs)
+        if not held["done"]:
+            held["done"] = True
+            first_before_commit.set()
+            assert release_first.wait(timeout=5)
+        return event_id
+
     monkeypatch.setattr(matching, "connect", tracking_connect)
+    monkeypatch.setattr(matching, "insert_outbox_event", holding_outbox)
 
     with (
-        closing(real_connect()) as holder,
         closing(real_connect()) as observer,
-        ThreadPoolExecutor(max_workers=1) as pool,
+        ThreadPoolExecutor(max_workers=2) as pool,
     ):
         observer.autocommit = True
-        holder_pid = holder.get_backend_pid()
-        with holder, holder.cursor() as cur:
-            cur.execute("SELECT id FROM zones WHERE id = 1 FOR NO KEY UPDATE")
-            future = pool.submit(match_one, 1)
-            assert pid_ready.wait(timeout=5)
-            _wait_for_block(observer, holder_pid, second_pid_holder[0])
-            # Rollback holder: second transaction must still pick older ID 10
-            holder.rollback()
+        first_future = pool.submit(match_one, 1)
+        try:
+            assert first_pid_ready.wait(timeout=5)
+            assert first_before_commit.wait(timeout=5)
+            second_future = pool.submit(match_one, 1)
+            assert second_pid_ready.wait(timeout=5)
+            _wait_for_block(observer, pids[0], pids[1])
+        finally:
+            release_first.set()
 
-        res = future.result(timeout=10)
-        assert res.status == "assigned"
-        assert res.order_id == 10
-        assert res.courier_id == 1
+        first_res = first_future.result(timeout=10)
+        second_res = second_future.result(timeout=10)
+
+    assert first_res.status == "assigned"
+    assert first_res.order_id == 10
+    assert first_res.courier_id == 1
+    assert second_res.status == "assigned"
+    assert second_res.order_id == 11
+    assert second_res.courier_id == 2
+    assert execute(
+        "SELECT id, status, courier_id FROM orders ORDER BY id"
+    ) == [(10, "assigned", 1), (11, "assigned", 2)]
+    outbox_rows = execute("SELECT event_type, payload FROM outbox ORDER BY id")
+    assert len(outbox_rows) == 2
+    assert outbox_rows[0][0] == "order.assigned"
+    assert outbox_rows[0][1]["order_id"] == 10
+    assert outbox_rows[0][1]["courier_id"] == 1
+    assert outbox_rows[1][0] == "order.assigned"
+    assert outbox_rows[1][1]["order_id"] == 11
+    assert outbox_rows[1][1]["courier_id"] == 2
+
+
+def test_concurrent_fifo_two_match_one_rollback(database, monkeypatch):
+    _seed_catalog(client_ids=(1,), zone_ids=(1,), courier_ids=(1, 2))
+    execute(
+        "INSERT INTO shifts (courier_id, zone_id, opened_at) VALUES "
+        "(1, 1, %s), (2, 1, %s)",
+        (_ts(-20), _ts(-10)),
+    )
+    execute(
+        "INSERT INTO orders (id, client_id, zone_id, address, created_at) "
+        "OVERRIDING SYSTEM VALUE VALUES "
+        "(10, 1, 1, 'Old', %s), (11, 1, 1, 'New', %s)",
+        (_ts(0), _ts(0)),
+    )
+
+    real_connect = connect
+    real_insert_outbox = matching.insert_outbox_event
+    pids: list[int] = []
+    pids_lock = threading.Lock()
+    first_pid_ready = threading.Event()
+    second_pid_ready = threading.Event()
+    first_before_fail = threading.Event()
+    release_first = threading.Event()
+
+    def tracking_connect():
+        conn = real_connect()
+        with pids_lock:
+            pids.append(conn.get_backend_pid())
+            if len(pids) == 1:
+                first_pid_ready.set()
+            elif len(pids) == 2:
+                second_pid_ready.set()
+        return conn
+
+    failed = {"done": False}
+
+    def failing_outbox_once(cursor, **kwargs):
+        if not failed["done"]:
+            failed["done"] = True
+            first_before_fail.set()
+            assert release_first.wait(timeout=5)
+            raise RuntimeError("Simulated rollback of first match_one")
+        return real_insert_outbox(cursor, **kwargs)
+
+    monkeypatch.setattr(matching, "connect", tracking_connect)
+    monkeypatch.setattr(matching, "insert_outbox_event", failing_outbox_once)
+
+    with (
+        closing(real_connect()) as observer,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        observer.autocommit = True
+        first_future = pool.submit(match_one, 1)
+        try:
+            assert first_pid_ready.wait(timeout=5)
+            assert first_before_fail.wait(timeout=5)
+            second_future = pool.submit(match_one, 1)
+            assert second_pid_ready.wait(timeout=5)
+            _wait_for_block(observer, pids[0], pids[1])
+        finally:
+            release_first.set()
+
+        with pytest.raises(RuntimeError, match="Simulated rollback"):
+            first_future.result(timeout=10)
+        second_res = second_future.result(timeout=10)
+
+    assert second_res.status == "assigned"
+    assert second_res.order_id == 10
+    assert second_res.courier_id == 1
+    assert execute(
+        "SELECT id, status, courier_id FROM orders ORDER BY id"
+    ) == [(10, "assigned", 1), (11, "created", None)]
+    outbox_rows = execute("SELECT event_type, payload FROM outbox ORDER BY id")
+    assert len(outbox_rows) == 1
+    assert outbox_rows[0][0] == "order.assigned"
+    assert outbox_rows[0][1]["order_id"] == 10
+    assert outbox_rows[0][1]["courier_id"] == 1
 
 
 def test_different_zones_are_independent(database):

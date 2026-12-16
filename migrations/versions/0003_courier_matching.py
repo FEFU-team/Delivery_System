@@ -6,6 +6,33 @@ down_revision = "0002_outbox"
 
 def upgrade():
     op.execute("""
+        DO $$
+        DECLARE
+            unknown_idle text;
+        BEGIN
+            SELECT string_agg(
+                format('shift_id=%s (courier_id=%s)', s.id, s.courier_id),
+                ', ' ORDER BY s.id
+            )
+            INTO unknown_idle
+            FROM shifts AS s
+            WHERE s.closed_at IS NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM orders AS o
+                  WHERE o.courier_id = s.courier_id
+                    AND o.status IN ('delivered', 'cancelled')
+              );
+
+            IF unknown_idle IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'Cannot apply 0003_courier_matching: open shifts with '
+                    'unknown release history: %',
+                    unknown_idle;
+            END IF;
+        END $$;
+    """)
+    op.execute("""
         ALTER TABLE shifts
         ADD COLUMN last_released_at timestamptz
             CONSTRAINT shifts_last_released_after_open
