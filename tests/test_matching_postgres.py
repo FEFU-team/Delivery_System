@@ -226,6 +226,75 @@ def test_migration_blocks_open_shift_with_unknown_release_history(
                 cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
 
 
+def test_migration_allows_new_shift_in_other_zone_but_blocks_same_zone(
+    monkeypatch,
+):
+    url = os.environ["TEST_DATABASE_URL"]
+    schema = "matching_zone_" + uuid4().hex
+    with closing(psycopg2.connect(url)) as admin:
+        admin.autocommit = True
+        with admin.cursor() as cur:
+            ident = sql.Identifier(schema)
+            cur.execute(sql.SQL("CREATE SCHEMA {}").format(ident))
+            try:
+                monkeypatch.setenv("DATABASE_URL", url)
+                monkeypatch.setenv(
+                    "PGOPTIONS",
+                    f"-c search_path={schema} -c statement_timeout=8000",
+                )
+                config = Config("alembic.ini")
+                command.upgrade(config, "0002_outbox")
+                _seed_catalog(
+                    client_ids=(1,), zone_ids=(1, 2), courier_ids=(1,)
+                )
+                # Delivered order in zone 1, closed shift in zone 1,
+                # then reopened shift in the SAME zone 1 -> must block.
+                execute(
+                    "INSERT INTO shifts (id, courier_id, zone_id, opened_at, "
+                    "closed_at) OVERRIDING SYSTEM VALUE VALUES "
+                    "(10, 1, 1, %s, %s), (11, 1, 1, %s, NULL)",
+                    (_ts(-180), _ts(-60), _ts(-30)),
+                )
+                execute(
+                    "INSERT INTO orders (client_id, zone_id, courier_id, "
+                    "address, status, created_at) VALUES "
+                    "(1, 1, 1, 'Zone A St', 'delivered', %s)",
+                    (_ts(-120),),
+                )
+                with pytest.raises(InternalError) as exc:
+                    command.upgrade(config, "head")
+                assert "shift_id=11" in str(exc.value)
+                assert "courier_id=1" in str(exc.value)
+
+                # Close shift 11 in zone 1 and open a new shift in zone 2:
+                # zone 1 order cannot belong to zone 2 -> upgrade must pass.
+                execute(
+                    "UPDATE shifts SET closed_at = %s WHERE id = 11",
+                    (_ts(-20),),
+                )
+                execute(
+                    "INSERT INTO shifts (id, courier_id, zone_id, opened_at) "
+                    "OVERRIDING SYSTEM VALUE VALUES (12, 1, 2, %s)",
+                    (_ts(-10),),
+                )
+                command.upgrade(config, "head")
+                assert execute(
+                    "SELECT last_released_at FROM shifts WHERE id = 12"
+                ) == [(None,)]
+
+                order_b = execute(
+                    "INSERT INTO orders (client_id, zone_id, address) "
+                    "VALUES (1, 2, 'Zone B St') RETURNING id"
+                )[0][0]
+                res = match_one(2)
+                assert res.status == "assigned"
+                assert res.order_id == order_b
+                assert res.courier_id == 1
+                assert res.shift_id == 12
+            finally:
+                cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
+
+
 def test_match_one_zone_not_found_no_order_no_courier(database):
     with pytest.raises(ZoneNotFound):
         match_one(999)

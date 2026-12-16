@@ -21,6 +21,7 @@ def upgrade():
                   SELECT 1
                   FROM orders AS o
                   WHERE o.courier_id = s.courier_id
+                    AND o.zone_id = s.zone_id
                     AND o.status IN ('delivered', 'cancelled')
               );
 
