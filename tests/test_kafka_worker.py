@@ -9,6 +9,7 @@ import pytest
 
 from delivery.kafka_worker import (
     InvalidEvent,
+    consume_forever,
     handle_message,
     publish_once,
     validate_event,
@@ -238,3 +239,190 @@ def test_producer_does_not_mark_row_after_delivery_error():
         )
 
     assert not any("UPDATE outbox" in query for query, _ in db_calls)
+
+
+class LoopMessage(FakeMessage):
+    def __init__(self, value, offset):
+        super().__init__(value)
+        self._offset = offset
+
+    def offset(self):
+        return self._offset
+
+    def error(self):
+        return None
+
+
+class LoopConsumer(FakeConsumer):
+    def __init__(self, messages):
+        super().__init__([])
+        self.messages = messages
+        self.position = 0
+        self.closed = False
+
+    def subscribe(self, topics):
+        self.calls.append(("subscribe", topics))
+
+    def poll(self, timeout):
+        if self.position == len(self.messages):
+            raise StopIteration
+        message = self.messages[self.position]
+        self.position += 1
+        self.calls.append(("poll", message.offset()))
+        return message
+
+    def pause(self, partitions):
+        self.calls.append(("pause", partitions[0].offset))
+
+    def seek(self, partition):
+        self.calls.append(("seek", partition.offset))
+        self.position = next(
+            index
+            for index, msg in enumerate(self.messages)
+            if msg.offset() == partition.offset
+        )
+
+    def resume(self, partitions):
+        self.calls.append(("resume", partitions[0].offset))
+
+    def close(self):
+        self.closed = True
+
+
+def cancellation(previous, courier_id, shift_id):
+    return event_payload(
+        "order.cancelled",
+        previous_status=previous,
+        new_status="cancelled",
+        courier_id=courier_id,
+        shift_id=shift_id,
+        reason="client request",
+    )
+
+
+@pytest.mark.parametrize(
+    "previous,courier_id,shift_id",
+    [
+        ("delivered", 1, 2),
+        ("in_transit", 1, 2),
+        ("assigned", None, None),
+        ("assigned", 1, None),
+        ("assigned", None, 2),
+        ("assigned", 0, 2),
+        ("created", 1, 2),
+        ("created", None, 2),
+    ],
+)
+def test_cancelled_rejects_inconsistent_status_and_ids(
+    previous, courier_id, shift_id
+):
+    event = cancellation(previous, courier_id, shift_id)
+    with pytest.raises(InvalidEvent):
+        validate_event(json.dumps(event))
+
+
+@pytest.mark.parametrize(
+    "previous,courier_id,shift_id,trigger",
+    [("created", None, None, False), ("assigned", 1, 2, True)],
+)
+def test_cancelled_accepts_valid_transitions(
+    previous, courier_id, shift_id, trigger
+):
+    event = cancellation(previous, courier_id, shift_id)
+    record, should_match = validate_event(json.dumps(event))
+    assert record["payload"]["previous_status"] == previous
+    assert should_match is trigger
+
+
+@pytest.mark.parametrize("zone_id", [0, -1, 2_147_483_648, True])
+def test_zone_id_rejects_values_outside_postgres_integer(zone_id):
+    with pytest.raises(InvalidEvent, match="zone_id"):
+        validate_event(json.dumps(event_payload(zone_id=zone_id)))
+
+
+def test_zone_id_accepts_postgres_integer_maximum():
+    record, _ = validate_event(
+        json.dumps(event_payload(zone_id=2_147_483_647))
+    )
+    assert record["zone_id"] == 2_147_483_647
+
+
+def test_invalid_zone_does_not_block_next_message(caplog):
+    invalid = {
+        "schema_version": 1,
+        "event_id": str(uuid4()),
+        "event_type": "shift.opened",
+        "occurred_at": "2026-12-16T00:38:00Z",
+        "zone_id": 2_147_483_648,
+        "shift_id": 1,
+        "courier_id": 2,
+    }
+    valid = dict(invalid, event_id=str(uuid4()), zone_id=3)
+    consumer = LoopConsumer(
+        [
+            LoopMessage(json.dumps(invalid), 10),
+            LoopMessage(json.dumps(valid), 11),
+        ]
+    )
+    db_calls = []
+    matched = []
+
+    def matcher(zone_id):
+        matched.append(zone_id)
+        return {"status": "no_order"}
+
+    with pytest.raises(StopIteration):
+        consume_forever(
+            consumer, matcher, lambda: FakeConnection(calls=db_calls)
+        )
+    assert "zone_id" in caplog.text
+    assert consumer.calls == [
+        ("subscribe", ["delivery.events"]),
+        ("poll", 10),
+        ("commit", 10, False),
+        ("poll", 11),
+        ("commit", 11, False),
+    ]
+    assert len(db_calls) == 1
+    assert matched == [3]
+    assert consumer.closed
+
+
+def test_consumer_retries_same_offset_before_next(monkeypatch, caplog):
+    monkeypatch.setattr("delivery.kafka_worker.time.sleep", lambda _: None)
+    first = event_payload()
+    second = event_payload("shift.closed", shift_id=1, courier_id=2)
+    consumer = LoopConsumer(
+        [
+            LoopMessage(json.dumps(first), 10),
+            LoopMessage(json.dumps(second), 11),
+        ]
+    )
+    db_calls = []
+    attempts = []
+
+    def matcher(zone_id):
+        attempts.append(zone_id)
+        if len(attempts) == 1:
+            raise RuntimeError("temporary failure")
+        return {"status": "no_order"}
+
+    with pytest.raises(StopIteration):
+        consume_forever(
+            consumer, matcher, lambda: FakeConnection(calls=db_calls)
+        )
+    assert "temporary failure" in caplog.text
+    assert consumer.calls == [
+        ("subscribe", ["delivery.events"]),
+        ("poll", 10),
+        ("pause", 10),
+        ("seek", 10),
+        ("resume", 10),
+        ("poll", 10),
+        ("commit", 10, False),
+        ("poll", 11),
+        ("commit", 11, False),
+    ]
+    assert attempts == [3, 3]
+    assert len(db_calls) == 3
+    assert consumer.closed

@@ -205,9 +205,9 @@ def _validate_envelope(event):
     if (
         isinstance(zone_id, bool)
         or not isinstance(zone_id, int)
-        or zone_id <= 0
+        or not 1 <= zone_id <= 2_147_483_647
     ):
-        raise InvalidEvent("zone_id must be a positive integer")
+        raise InvalidEvent("zone_id must be a PostgreSQL integer > 0")
     occurred_at = _parse_timestamp(event["occurred_at"])
     return event_id, event_type, zone_id, occurred_at
 
@@ -248,7 +248,23 @@ def _validate_payload_values(event_type, payload):
         raise InvalidEvent("reason must be a string")
 
 
+def _validate_cancellation(payload):
+    previous = payload["previous_status"]
+    if previous not in ("created", "assigned"):
+        raise InvalidEvent("invalid order.cancelled previous_status")
+    courier_id = payload["courier_id"]
+    shift_id = payload["shift_id"]
+    if previous == "created" and (
+        courier_id is not None or shift_id is not None
+    ):
+        raise InvalidEvent("unassigned cancellation must have null IDs")
+    if previous == "assigned" and (courier_id is None or shift_id is None):
+        raise InvalidEvent("assigned cancellation requires both IDs")
+
+
 def _validate_statuses(event_type, payload):
+    if event_type == "order.cancelled":
+        _validate_cancellation(payload)
     if event_type == "order.created":
         if payload["previous_status"] is not None:
             raise InvalidEvent("order.created previous_status must be null")
