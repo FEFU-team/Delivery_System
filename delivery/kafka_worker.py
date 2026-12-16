@@ -5,16 +5,12 @@ import os
 import sys
 import time
 from contextlib import closing
-from datetime import datetime
-from datetime import timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
 import simplejson
-from confluent_kafka import Consumer
-from confluent_kafka import KafkaError
-from confluent_kafka import Producer
-from confluent_kafka import TopicPartition
+from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
 from psycopg2.extras import Json
 
 from delivery.db import connect
@@ -186,11 +182,7 @@ def _parse_timestamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def validate_event(raw):
-    try:
-        event = simplejson.loads(raw, use_decimal=True)
-    except (TypeError, UnicodeDecodeError, ValueError) as error:
-        raise InvalidEvent("message is not valid JSON") from error
+def _validate_envelope(event):
     if not isinstance(event, dict):
         raise InvalidEvent("message must be a JSON object")
     if not ENVELOPE_FIELDS.issubset(event):
@@ -207,7 +199,7 @@ def validate_event(raw):
     except (ValueError, TypeError, AttributeError) as error:
         raise InvalidEvent("event_id must be a UUID") from error
     event_type = event["event_type"]
-    if event_type not in EVENT_FIELDS:
+    if not isinstance(event_type, str) or event_type not in EVENT_FIELDS:
         raise InvalidEvent("unsupported event_type")
     zone_id = event["zone_id"]
     if (
@@ -216,11 +208,12 @@ def validate_event(raw):
         or zone_id <= 0
     ):
         raise InvalidEvent("zone_id must be a positive integer")
-    payload_fields = EVENT_FIELDS[event_type]
-    if not payload_fields.issubset(event):
-        raise InvalidEvent("required payload field is missing")
-    _parse_timestamp(event["occurred_at"])
-    payload = {field: event[field] for field in payload_fields}
+    occurred_at = _parse_timestamp(event["occurred_at"])
+    return event_id, event_type, zone_id, occurred_at
+
+
+def _validate_payload_ids(event_type, payload):
+    payload_fields = payload.keys()
     id_fields = payload_fields & {
         "order_id",
         "client_id",
@@ -237,6 +230,9 @@ def validate_event(raw):
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise InvalidEvent(f"{field} must be a positive integer or null")
+
+
+def _validate_payload_values(event_type, payload):
     if event_type == "order.created":
         for field in ("weight_kg", "delivery_fee"):
             value = payload[field]
@@ -250,13 +246,9 @@ def validate_event(raw):
         payload["reason"], str
     ):
         raise InvalidEvent("reason must be a string")
-    if (
-        event_type == "order.cancelled"
-        and payload["previous_status"] == "assigned"
-    ):
-        trigger = True
-    else:
-        trigger = event_type in TRIGGER_EVENTS
+
+
+def _validate_statuses(event_type, payload):
     if event_type == "order.created":
         if payload["previous_status"] is not None:
             raise InvalidEvent("order.created previous_status must be null")
@@ -274,12 +266,31 @@ def validate_event(raw):
             raise InvalidEvent("previous_status does not match event_type")
         if payload["new_status"] != new:
             raise InvalidEvent("new_status does not match event_type")
+
+
+def validate_event(raw):
+    try:
+        event = simplejson.loads(raw, use_decimal=True)
+    except (TypeError, UnicodeDecodeError, ValueError) as error:
+        raise InvalidEvent("message is not valid JSON") from error
+    event_id, event_type, zone_id, occurred_at = _validate_envelope(event)
+    payload_fields = EVENT_FIELDS[event_type]
+    if not payload_fields.issubset(event):
+        raise InvalidEvent("required payload field is missing")
+    payload = {field: event[field] for field in payload_fields}
+    _validate_payload_ids(event_type, payload)
+    _validate_payload_values(event_type, payload)
+    _validate_statuses(event_type, payload)
+    trigger = event_type in TRIGGER_EVENTS or (
+        event_type == "order.cancelled"
+        and payload["previous_status"] == "assigned"
+    )
     record = {
         "event_id": event_id,
         "schema_version": 1,
         "event_type": event_type,
         "zone_id": zone_id,
-        "occurred_at": _parse_timestamp(event["occurred_at"]),
+        "occurred_at": occurred_at,
         "payload": payload,
     }
     return record, trigger

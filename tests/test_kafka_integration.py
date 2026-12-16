@@ -16,8 +16,7 @@ from confluent_kafka.admin import AdminClient, NewTopic
 from psycopg2 import sql
 
 from delivery.db import connect
-from delivery.kafka_worker import handle_message
-from delivery.kafka_worker import publish_once
+from delivery.kafka_worker import handle_message, publish_once
 from delivery.outbox import insert_outbox_event
 
 pytestmark = pytest.mark.skipif(

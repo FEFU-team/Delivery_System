@@ -1,16 +1,18 @@
 """Checks for Kafka event serialization and processing order."""
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
-import json
 
 import pytest
 
-from delivery.kafka_worker import InvalidEvent
-from delivery.kafka_worker import handle_message
-from delivery.kafka_worker import publish_once
-from delivery.kafka_worker import validate_event
+from delivery.kafka_worker import (
+    InvalidEvent,
+    handle_message,
+    publish_once,
+    validate_event,
+)
 
 
 class FakeCursor:
