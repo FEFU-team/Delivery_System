@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
+import json
 
 import pytest
 
@@ -43,6 +44,9 @@ class FakeConnection:
 
     def cursor(self):
         return FakeCursor(self.row, self.calls)
+
+    def close(self):
+        pass
 
 
 class FakeMessage:
@@ -124,7 +128,7 @@ def test_validate_event_rejects_missing_payload_field():
     del event["client_id"]
 
     with pytest.raises(InvalidEvent, match="required payload"):
-        validate_event(__import__("json").dumps(event))
+        validate_event(json.dumps(event))
 
 
 def test_invalid_message_is_logged_skipped_and_committed(caplog):
@@ -149,7 +153,7 @@ def test_consumer_commits_after_event_insert_and_matcher():
         return type("Result", (), {"status": next(statuses)})()
 
     result = handle_message(
-        FakeMessage(__import__("json").dumps(event_payload())),
+        FakeMessage(json.dumps(event_payload())),
         consumer,
         matcher=matcher,
         db_connect=lambda: FakeConnection(calls=db_calls),
@@ -172,7 +176,7 @@ def test_matcher_error_does_not_commit_offset():
 
     with pytest.raises(RuntimeError, match="matching failed"):
         handle_message(
-            FakeMessage(__import__("json").dumps(event_payload())),
+            FakeMessage(json.dumps(event_payload())),
             FakeConsumer(calls),
             matcher=matcher,
             db_connect=lambda: FakeConnection(),

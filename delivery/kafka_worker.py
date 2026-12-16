@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from datetime import timezone
 from decimal import Decimal
@@ -94,13 +95,22 @@ def _serialize(value):
     return simplejson.dumps(value, use_decimal=True, separators=(",", ":"))
 
 
+def _new_producer():
+    timeout = float(os.getenv("KAFKA_DELIVERY_TIMEOUT_SECONDS", "10"))
+    return Producer(
+        {
+            "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"],
+            "message.timeout.ms": max(1000, int(timeout * 1000) - 1000),
+        }
+    )
+
+
 def publish_once(producer=None, db_connect=connect, topic=None):
     """Publish the earliest unpublished event, if one exists."""
-    producer = producer or Producer(
-        {"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"]}
-    )
+    if producer is None:
+        producer = _new_producer()
     topic = topic or _topic()
-    with db_connect() as conn, conn.cursor() as cursor:
+    with closing(db_connect()) as conn, conn, conn.cursor() as cursor:
         cursor.execute(
             """
             SELECT id, event_id, schema_version, event_type, zone_id,
@@ -146,7 +156,11 @@ def publish_once(producer=None, db_connect=connect, topic=None):
         timeout = float(os.getenv("KAFKA_DELIVERY_TIMEOUT_SECONDS", "10"))
         pending = producer.flush(timeout)
         if pending:
-            raise TimeoutError("Kafka delivery did not finish before timeout")
+            errors = [str(error) for error, _ in delivered if error]
+            detail = "; ".join(errors) or "delivery callback did not finish"
+            raise TimeoutError(
+                f"Kafka delivery timed out with {pending} pending: {detail}"
+            )
         if not delivered:
             raise RuntimeError("Kafka delivery callback did not run")
         error, _ = delivered[0]
@@ -276,7 +290,7 @@ def _commit_offset(consumer, message):
 
 
 def _insert_event(record, db_connect):
-    with db_connect() as conn, conn.cursor() as cursor:
+    with closing(db_connect()) as conn, conn, conn.cursor() as cursor:
         cursor.execute(
             """
             INSERT INTO event_log (
@@ -349,7 +363,8 @@ def consumer_config():
 
 def consume_forever(consumer=None, matcher=None, db_connect=connect):
     """Consume sequentially and retry after processing errors."""
-    consumer = consumer or Consumer(consumer_config())
+    if consumer is None:
+        consumer = Consumer(consumer_config())
     consumer.subscribe([_topic()])
     retry_delay = float(os.getenv("KAFKA_RETRY_DELAY_SECONDS", "1"))
     try:
@@ -384,9 +399,8 @@ def consume_forever(consumer=None, matcher=None, db_connect=connect):
 
 def produce_forever(producer=None, db_connect=connect):
     """Poll the outbox continuously and retry after transient errors."""
-    producer = producer or Producer(
-        {"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"]}
-    )
+    if producer is None:
+        producer = _new_producer()
     interval = float(os.getenv("OUTBOX_POLL_INTERVAL_SECONDS", "1"))
     while True:
         try:
