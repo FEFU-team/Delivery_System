@@ -9,6 +9,7 @@ import pytest
 
 from delivery.kafka_worker import (
     InvalidEvent,
+    _validate_payload_values,
     consume_forever,
     handle_message,
     publish_once,
@@ -426,3 +427,45 @@ def test_consumer_retries_same_offset_before_next(monkeypatch, caplog):
     assert attempts == [3, 3]
     assert len(db_calls) == 3
     assert consumer.closed
+
+
+@pytest.mark.parametrize("field", ["weight_kg", "delivery_fee"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_json_numbers_are_skipped(field, value, caplog):
+    event = event_payload(**{field: value})
+    calls = []
+    result = handle_message(
+        FakeMessage(json.dumps(event)), FakeConsumer(calls)
+    )
+    assert result is False
+    assert calls == [("commit", 4, False)]
+    assert event["event_id"] in caplog.text
+    assert "topic=delivery.events partition=0 offset=4" in caplog.text
+    assert "reason=" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        Decimal("sNaN"),
+    ],
+)
+def test_payload_rejects_nonfinite_decimals(value):
+    payload = event_payload(weight_kg=value)
+    with pytest.raises(InvalidEvent, match="finite"):
+        _validate_payload_values("order.created", payload)
+
+
+def test_invalid_event_logs_available_id_without_payload(caplog):
+    event = event_payload(zone_id=0, secret="do not log this")
+    calls = []
+    assert not handle_message(
+        FakeMessage(json.dumps(event)), FakeConsumer(calls)
+    )
+    assert event["event_id"] in caplog.text
+    assert "zone_id" in caplog.text
+    assert "do not log this" not in caplog.text
+    assert calls == [("commit", 4, False)]

@@ -1,12 +1,14 @@
 """Kafka Outbox producer and event-log consumer."""
 
+import json
 import logging
+import math
 import os
 import sys
 import time
 from contextlib import closing
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from uuid import UUID
 
 import simplejson
@@ -240,6 +242,10 @@ def _validate_payload_values(event_type, payload):
                 value, (int, float, Decimal)
             ):
                 raise InvalidEvent(f"{field} must be a JSON number")
+            if isinstance(value, Decimal) and not value.is_finite():
+                raise InvalidEvent(f"{field} must be finite")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise InvalidEvent(f"{field} must be finite")
         if not isinstance(payload["priority"], str):
             raise InvalidEvent("priority must be a string")
     if event_type == "order.cancelled" and not isinstance(
@@ -286,8 +292,13 @@ def _validate_statuses(event_type, payload):
 
 def validate_event(raw):
     try:
-        event = simplejson.loads(raw, use_decimal=True)
-    except (TypeError, UnicodeDecodeError, ValueError) as error:
+        event = simplejson.loads(raw, use_decimal=True, allow_nan=False)
+    except (
+        TypeError,
+        UnicodeDecodeError,
+        ValueError,
+        DecimalException,
+    ) as error:
         raise InvalidEvent("message is not valid JSON") from error
     event_id, event_type, zone_id, occurred_at = _validate_envelope(event)
     payload_fields = EVENT_FIELDS[event_type]
@@ -310,6 +321,16 @@ def validate_event(raw):
         "payload": payload,
     }
     return record, trigger
+
+
+def _event_id_for_log(raw):
+    try:
+        event = json.loads(raw)
+        if isinstance(event, dict) and isinstance(event.get("event_id"), str):
+            return str(UUID(event["event_id"]))
+    except (TypeError, ValueError, UnicodeDecodeError, RecursionError):
+        pass
+    return None
 
 
 def _commit_offset(consumer, message):
@@ -350,10 +371,11 @@ def handle_message(message, consumer, matcher=None, db_connect=connect):
     except InvalidEvent as error:
         logger.warning(
             "Skipping invalid Kafka event topic=%s partition=%s offset=%s "
-            "reason=%s",
+            "event_id=%s reason=%s",
             message.topic(),
             message.partition(),
             message.offset(),
+            _event_id_for_log(raw),
             error,
         )
         _commit_offset(consumer, message)
