@@ -469,3 +469,36 @@ def test_invalid_event_logs_available_id_without_payload(caplog):
     assert "zone_id" in caplog.text
     assert "do not log this" not in caplog.text
     assert calls == [("commit", 4, False)]
+
+
+def test_timestamp_overflow_does_not_block_next_message(caplog):
+    invalid = event_payload(occurred_at="0001-01-01T00:00:00+03:00")
+    valid = event_payload("shift.closed", shift_id=1, courier_id=2)
+    consumer = LoopConsumer(
+        [
+            LoopMessage(json.dumps(invalid), 10),
+            LoopMessage(json.dumps(valid), 11),
+        ]
+    )
+    db_calls = []
+    matched = []
+
+    def matcher(zone_id):
+        matched.append(zone_id)
+        return {"status": "no_order"}
+
+    with pytest.raises(StopIteration):
+        consume_forever(
+            consumer, matcher, lambda: FakeConnection(calls=db_calls)
+        )
+    assert "outside the UTC range" in caplog.text
+    assert consumer.calls == [
+        ("subscribe", ["delivery.events"]),
+        ("poll", 10),
+        ("commit", 10, False),
+        ("poll", 11),
+        ("commit", 11, False),
+    ]
+    assert len(db_calls) == 1
+    assert matched == []
+    assert consumer.closed

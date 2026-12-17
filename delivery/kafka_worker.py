@@ -181,7 +181,10 @@ def _parse_timestamp(value):
         raise InvalidEvent("occurred_at is invalid") from error
     if parsed.tzinfo is None:
         raise InvalidEvent("occurred_at must include a timezone")
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (OverflowError, ValueError) as error:
+        raise InvalidEvent("occurred_at is outside the UTC range") from error
 
 
 def _validate_envelope(event):
