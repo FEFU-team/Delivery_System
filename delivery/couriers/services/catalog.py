@@ -14,6 +14,15 @@ class CourierService(CatalogService[CourierInput, Courier]):
 courier_service = CourierService()
 create_courier = courier_service.create
 list_couriers = courier_service.list_all
-get_courier = courier_service.get
-rename_courier = courier_service.rename
-delete_courier = courier_service.delete
+
+
+def get_courier(courier_id: int) -> Courier:
+    return courier_service.get(courier_id)
+
+
+def rename_courier(courier_id: int, data: CourierInput) -> Courier:
+    return courier_service.rename(courier_id, data)
+
+
+def delete_courier(courier_id: int) -> None:
+    courier_service.delete(courier_id)

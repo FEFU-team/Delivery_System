@@ -12,6 +12,15 @@ class ZoneService(CatalogService[ZoneInput, Zone]):
 zone_service = ZoneService()
 create_zone = zone_service.create
 list_zones = zone_service.list_all
-get_zone = zone_service.get
-rename_zone = zone_service.rename
-delete_zone = zone_service.delete
+
+
+def get_zone(zone_id: int) -> Zone:
+    return zone_service.get(zone_id)
+
+
+def rename_zone(zone_id: int, data: ZoneInput) -> Zone:
+    return zone_service.rename(zone_id, data)
+
+
+def delete_zone(zone_id: int) -> None:
+    zone_service.delete(zone_id)

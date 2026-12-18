@@ -9,12 +9,33 @@ from delivery._catalog import (
     CatalogService,
     GenericCatalogRepository,
 )
-from delivery.clients import Client, ClientInput
+from delivery.clients import (
+    Client,
+    ClientInput,
+    delete_client,
+    get_client,
+    rename_client,
+)
 from delivery.clients.repositories import ClientRepository
-from delivery.couriers import Courier, CourierInput
+from delivery.clients.services import catalog as clients_catalog
+from delivery.couriers import (
+    Courier,
+    CourierInput,
+    delete_courier,
+    get_courier,
+    rename_courier,
+)
 from delivery.couriers.repositories import CourierRepository
-from delivery.zones import Zone, ZoneInput
+from delivery.couriers.services import catalog as couriers_catalog
+from delivery.zones import (
+    Zone,
+    ZoneInput,
+    delete_zone,
+    get_zone,
+    rename_zone,
+)
 from delivery.zones.repositories import ZoneRepository
+from delivery.zones.services import catalog as zones_catalog
 
 
 class _FakeCursor:
@@ -155,3 +176,66 @@ def test_catalog_service_translates_fk_violation_and_rolls_back():
     assert conn.committed is False
     assert conn.rolled_back is True
     assert conn.closed is True
+
+
+@pytest.mark.parametrize(
+    (
+        "service_obj",
+        "id_kwarg",
+        "input_cls",
+        "model_cls",
+        "get_fn",
+        "rename_fn",
+        "delete_fn",
+    ),
+    [
+        (
+            clients_catalog.client_service,
+            "client_id",
+            ClientInput,
+            Client,
+            get_client,
+            rename_client,
+            delete_client,
+        ),
+        (
+            couriers_catalog.courier_service,
+            "courier_id",
+            CourierInput,
+            Courier,
+            get_courier,
+            rename_courier,
+            delete_courier,
+        ),
+        (
+            zones_catalog.zone_service,
+            "zone_id",
+            ZoneInput,
+            Zone,
+            get_zone,
+            rename_zone,
+            delete_zone,
+        ),
+    ],
+)
+def test_public_catalog_functions_accept_keyword_id_arguments(
+    monkeypatch,
+    service_obj,
+    id_kwarg,
+    input_cls,
+    model_cls,
+    get_fn,
+    rename_fn,
+    delete_fn,
+):
+    cursor = _FakeCursor(one=(42, "Renamed"))
+    conn = _FakeConnection(cursor)
+    monkeypatch.setattr(service_obj, "_connect", lambda: conn)
+
+    assert get_fn(**{id_kwarg: 42}) == model_cls(id=42, name="Renamed")
+    assert rename_fn(
+        **{id_kwarg: 42, "data": input_cls(name="Renamed")}
+    ) == model_cls(id=42, name="Renamed")
+    assert delete_fn(**{id_kwarg: 42}) is None
+    assert conn.committed is True
+    assert conn.rolled_back is False

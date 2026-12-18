@@ -14,6 +14,15 @@ class ClientService(CatalogService[ClientInput, Client]):
 client_service = ClientService()
 create_client = client_service.create
 list_clients = client_service.list_all
-get_client = client_service.get
-rename_client = client_service.rename
-delete_client = client_service.delete
+
+
+def get_client(client_id: int) -> Client:
+    return client_service.get(client_id)
+
+
+def rename_client(client_id: int, data: ClientInput) -> Client:
+    return client_service.rename(client_id, data)
+
+
+def delete_client(client_id: int) -> None:
+    client_service.delete(client_id)
