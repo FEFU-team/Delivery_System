@@ -1,51 +1,28 @@
-from contextlib import closing
-
-from psycopg2.errors import ForeignKeyViolation
-
-from delivery._catalog import CatalogEntryInUse, CatalogEntryNotFound
-from delivery.db import connect
+from delivery._catalog import CatalogService
 
 from ..models import Courier, CourierInput
-from ..repositories import (
-    delete_courier_row,
-    get_courier_row,
-    insert_courier_row,
-    list_courier_rows,
-    update_courier_row,
-)
+from ..repositories import CourierRepository, courier_repository
 
 
-def create_courier(data: CourierInput) -> Courier:
-    with closing(connect()) as conn, conn, conn.cursor() as cursor:
-        return insert_courier_row(cursor, data.name)
+class CourierService(CatalogService[CourierInput, Courier]):
+    def __init__(
+        self, repository: CourierRepository = courier_repository
+    ) -> None:
+        super().__init__(repository=repository, entity_name="Courier")
 
 
-def list_couriers() -> list[Courier]:
-    with closing(connect()) as conn, conn, conn.cursor() as cursor:
-        return list_courier_rows(cursor)
+courier_service = CourierService()
+create_courier = courier_service.create
+list_couriers = courier_service.list_all
 
 
 def get_courier(courier_id: int) -> Courier:
-    with closing(connect()) as conn, conn, conn.cursor() as cursor:
-        entry = get_courier_row(cursor, courier_id)
-        if entry is None:
-            raise CatalogEntryNotFound(f"Courier {courier_id} not found")
-        return entry
+    return courier_service.get(courier_id)
 
 
 def rename_courier(courier_id: int, data: CourierInput) -> Courier:
-    with closing(connect()) as conn, conn, conn.cursor() as cursor:
-        entry = update_courier_row(cursor, courier_id, data.name)
-        if entry is None:
-            raise CatalogEntryNotFound(f"Courier {courier_id} not found")
-        return entry
+    return courier_service.rename(courier_id, data)
 
 
 def delete_courier(courier_id: int) -> None:
-    try:
-        with closing(connect()) as conn, conn, conn.cursor() as cursor:
-            entry = delete_courier_row(cursor, courier_id)
-            if entry is None:
-                raise CatalogEntryNotFound(f"Courier {courier_id} not found")
-    except ForeignKeyViolation as error:
-        raise CatalogEntryInUse(f"Courier {courier_id} is in use") from error
+    courier_service.delete(courier_id)
