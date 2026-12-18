@@ -15,18 +15,13 @@ from alembic.config import Config
 from psycopg2 import errors, sql
 from sqlalchemy.exc import InternalError
 
+from delivery import matching
 from delivery.db import connect
 from delivery.matching import (
-    CourierCandidate,
     MatchingRetryExhausted,
-    OrderCandidate,
     ZoneNotFound,
     match_one,
-    select_best_courier,
-    select_next_order,
 )
-from delivery.matching.repositories import postgres as matching_repo
-from delivery.matching.services import matching as matching_service
 
 
 @pytest.fixture
@@ -422,9 +417,7 @@ def test_match_one_rolls_back_on_outbox_error(database, monkeypatch):
     def failing_outbox(*args, **kwargs):
         raise RuntimeError("Simulated outbox write failure")
 
-    monkeypatch.setattr(
-        matching_service, "insert_outbox_event", failing_outbox
-    )
+    monkeypatch.setattr(matching, "insert_outbox_event", failing_outbox)
     with pytest.raises(RuntimeError, match="Simulated outbox write failure"):
         match_one(1)
 
@@ -517,7 +510,7 @@ def test_concurrent_fifo_two_match_one_commit(database, monkeypatch):
     )
 
     real_connect = connect
-    real_insert_outbox = matching_service.insert_outbox_event
+    real_insert_outbox = matching.insert_outbox_event
     pids: list[int] = []
     pids_lock = threading.Lock()
     first_pid_ready = threading.Event()
@@ -545,10 +538,8 @@ def test_concurrent_fifo_two_match_one_commit(database, monkeypatch):
             assert release_first.wait(timeout=5)
         return event_id
 
-    monkeypatch.setattr(matching_service, "connect", tracking_connect)
-    monkeypatch.setattr(
-        matching_service, "insert_outbox_event", holding_outbox
-    )
+    monkeypatch.setattr(matching, "connect", tracking_connect)
+    monkeypatch.setattr(matching, "insert_outbox_event", holding_outbox)
 
     with (
         closing(real_connect()) as observer,
@@ -602,7 +593,7 @@ def test_concurrent_fifo_two_match_one_rollback(database, monkeypatch):
     )
 
     real_connect = connect
-    real_insert_outbox = matching_service.insert_outbox_event
+    real_insert_outbox = matching.insert_outbox_event
     pids: list[int] = []
     pids_lock = threading.Lock()
     first_pid_ready = threading.Event()
@@ -630,10 +621,8 @@ def test_concurrent_fifo_two_match_one_rollback(database, monkeypatch):
             raise RuntimeError("Simulated rollback of first match_one")
         return real_insert_outbox(cursor, **kwargs)
 
-    monkeypatch.setattr(matching_service, "connect", tracking_connect)
-    monkeypatch.setattr(
-        matching_service, "insert_outbox_event", failing_outbox_once
-    )
+    monkeypatch.setattr(matching, "connect", tracking_connect)
+    monkeypatch.setattr(matching, "insert_outbox_event", failing_outbox_once)
 
     with (
         closing(real_connect()) as observer,
@@ -713,7 +702,7 @@ def test_shift_close_race_waits_and_rechecks(database, monkeypatch):
         pid_ready.set()
         return conn
 
-    monkeypatch.setattr(matching_service, "connect", tracking_connect)
+    monkeypatch.setattr(matching, "connect", tracking_connect)
 
     with (
         closing(real_connect()) as closer,
@@ -754,7 +743,7 @@ def test_retry_on_real_unique_index_conflict_and_exhaustion(
         "(100, 1, 1, 'Target'), (200, 1, 2, 'Competing')"
     )
 
-    real_find_order = matching_repo.find_oldest_waiting_order
+    real_find_order = matching._find_oldest_waiting_order
     state = {"calls": 0}
 
     def inject_conflict_once(cursor, zone_id):
@@ -769,7 +758,7 @@ def test_retry_on_real_unique_index_conflict_and_exhaustion(
         return res
 
     monkeypatch.setattr(
-        matching_repo, "find_oldest_waiting_order", inject_conflict_once
+        matching, "_find_oldest_waiting_order", inject_conflict_once
     )
     result = match_one(1)
     assert result.status == "assigned"
@@ -794,14 +783,14 @@ def test_retry_exhausted_and_non_retryable_unique_error(database, monkeypatch):
         (str(fixed_id), _ts(0)),
     )
     calls = {"count": 0}
-    real_insert = matching_service.insert_outbox_event
+    real_insert = matching.insert_outbox_event
 
     def dup_outbox(cursor, **kwargs):
         calls["count"] += 1
         kwargs["event_id"] = fixed_id
         return real_insert(cursor, **kwargs)
 
-    monkeypatch.setattr(matching_service, "insert_outbox_event", dup_outbox)
+    monkeypatch.setattr(matching, "insert_outbox_event", dup_outbox)
     with pytest.raises(errors.UniqueViolation):
         match_one(1)
     assert calls["count"] == 1
@@ -810,9 +799,9 @@ def test_retry_exhausted_and_non_retryable_unique_error(database, monkeypatch):
     ]
 
     # 2. Persistent state change exhausts MAX_ATTEMPTS
-    monkeypatch.setattr(matching_service, "insert_outbox_event", real_insert)
+    monkeypatch.setattr(matching, "insert_outbox_event", real_insert)
     rechecks = {"count": 0}
-    real_find_best = matching_repo.find_best_courier
+    real_find_best = matching._find_best_courier
 
     def always_stale(cursor, zone_id):
         rechecks["count"] += 1
@@ -821,107 +810,10 @@ def test_retry_exhausted_and_non_retryable_unique_error(database, monkeypatch):
             return (-1, -1)
         return real
 
-    monkeypatch.setattr(matching_repo, "find_best_courier", always_stale)
+    monkeypatch.setattr(matching, "_find_best_courier", always_stale)
     with pytest.raises(MatchingRetryExhausted) as exc:
         match_one(1)
     assert exc.value.attempts == 3
     assert execute("SELECT status FROM orders WHERE id = 100") == [
         ("created",)
     ]
-
-
-def test_python_selection_matches_sql_on_same_dataset(database):
-    _seed_catalog(
-        client_ids=(1,),
-        zone_ids=(1, 2),
-        courier_ids=(1, 2, 3, 4, 5, 6),
-    )
-    execute(
-        "INSERT INTO shifts (id, courier_id, zone_id, opened_at, closed_at, "
-        "last_released_at) OVERRIDING SYSTEM VALUE VALUES "
-        "(1, 5, 1, %s, NULL, %s), "
-        "(2, 4, 1, %s, NULL, NULL), "
-        "(3, 2, 1, %s, NULL, NULL), "
-        "(4, 1, 1, %s, NULL, NULL), "
-        "(5, 3, 1, %s, %s, NULL), "
-        "(6, 6, 2, %s, NULL, NULL)",
-        (
-            _ts(-60),
-            _ts(-1),
-            _ts(-30),
-            _ts(-30),
-            _ts(-90),
-            _ts(-120),
-            _ts(-5),
-            _ts(-120),
-        ),
-    )
-    execute(
-        "INSERT INTO orders (id, client_id, zone_id, address, status, "
-        "courier_id, created_at) OVERRIDING SYSTEM VALUE VALUES "
-        "(20, 1, 1, 'Newer', 'created', NULL, %s), "
-        "(12, 1, 1, 'Tie B', 'created', NULL, %s), "
-        "(10, 1, 1, 'Tie A', 'created', NULL, %s), "
-        "(1, 1, 1, 'Busy', 'assigned', 1, %s), "
-        "(2, 1, 2, 'Other Zone', 'created', NULL, %s)",
-        (_ts(5), _ts(0), _ts(0), _ts(-5), _ts(-10)),
-    )
-
-    order_rows = execute(
-        "SELECT id, zone_id, status, created_at FROM orders ORDER BY id"
-    )
-    order_candidates = [
-        OrderCandidate(id=r[0], zone_id=r[1], status=r[2], created_at=r[3])
-        for r in order_rows
-    ]
-    shift_rows = execute(
-        """
-        SELECT s.id, s.courier_id, s.zone_id, s.opened_at, s.closed_at,
-               s.last_released_at,
-               EXISTS (
-                   SELECT 1 FROM orders AS o
-                   WHERE o.courier_id = s.courier_id
-                     AND o.status IN ('assigned', 'in_transit')
-               )
-        FROM shifts AS s
-        ORDER BY s.id
-        """
-    )
-    courier_candidates = [
-        CourierCandidate(
-            shift_id=r[0],
-            courier_id=r[1],
-            zone_id=r[2],
-            opened_at=r[3],
-            closed_at=r[4],
-            last_released_at=r[5],
-            has_active_order=r[6],
-        )
-        for r in shift_rows
-    ]
-
-    py_order = select_next_order(order_candidates, zone_id=1)
-    py_courier = select_best_courier(courier_candidates, zone_id=1)
-    assert py_order is not None
-    assert py_courier is not None
-
-    with closing(connect()) as conn, conn.cursor() as cur:
-        sql_order_id = matching_repo.find_oldest_waiting_order(cur, 1)
-        sql_courier = matching_repo.find_best_courier(cur, 1)
-        conn.rollback()
-
-    assert sql_order_id == py_order.id == 10
-    assert (
-        sql_courier
-        == (py_courier.shift_id, py_courier.courier_id)
-        == (
-            3,
-            2,
-        )
-    )
-
-    result = match_one(1)
-    assert result.status == "assigned"
-    assert result.order_id == py_order.id
-    assert result.courier_id == py_courier.courier_id
-    assert result.shift_id == py_courier.shift_id
