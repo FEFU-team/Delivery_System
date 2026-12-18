@@ -41,7 +41,7 @@ docker compose ps
 | Сервис | С компьютера | Из контейнеров |
 |---|---|---|
 | PostgreSQL | `localhost:5432` | `postgres:5432` |
-| Kafka | `localhost:9092` | `kafka:29092` |
+| Kafka | `127.0.0.1:9092` | `kafka:29092` |
 | ClickHouse HTTP | `http://localhost:8123` | `http://clickhouse:8123` |
 | Airflow UI | `http://localhost:8080` | `http://airflow:8080` |
 
