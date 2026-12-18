@@ -18,8 +18,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install ruff==0.12.12
-      - run: ruff check .
+      - run: python -m pip install -r requirements-dev.txt
+      - run: pre-commit validate-config
+      - name: Check that the hook and CI use the same Ruff version
+        run: |
+          python - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          import yaml
+
+          config = yaml.safe_load(Path(".pre-commit-config.yaml").read_text())
+          hooks = [hook for repo in config["repos"] for hook in repo["hooks"]]
+          hook = next(h for h in hooks if h["id"] == "ruff-staged")
+          expected = "ruff==" + version("ruff")
+          if expected not in hook["additional_dependencies"]:
+              raise SystemExit(f"Pin {expected} in .pre-commit-config.yaml")
+          PY
+      - name: Check package layout and imports
+        run: python tools/check_layers.py
+      - if: success() || failure()
+        run: ruff check .
       - if: success() || failure()
         run: ruff format --check .
 

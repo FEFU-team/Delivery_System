@@ -93,8 +93,16 @@ def test_order_constraints(references):
         "RETURNING id,status,courier_id"
     )
     assert order[1:] == ("created", None)
-    for status in ("assigned", "in_transit", "delivered"):
-        execute(base, (status, 1))
+    execute(
+        "INSERT INTO couriers(id,name) OVERRIDING SYSTEM VALUE "
+        "VALUES (2,'Two')"
+    )
+    for status, courier in (
+        ("assigned", 1),
+        ("in_transit", 2),
+        ("delivered", 1),
+    ):
+        execute(base, (status, courier))
         with pytest.raises(errors.CheckViolation):
             execute(base, (status, None))
         with pytest.raises(errors.CheckViolation):
@@ -117,8 +125,10 @@ def test_order_constraints(references):
     with pytest.raises(errors.CheckViolation):
         execute("UPDATE shifts SET closed_at=opened_at-interval '1 second'")
     with TestClient(app) as api:
-        assert api.delete("/zones/1").status_code == 409
-    for table in ("orders", "shifts", "zones"):
+        for path in ("/clients/1", "/couriers/1", "/zones/1"):
+            assert api.delete(path).status_code == 409
+            assert api.get(path).status_code == 200
+    for table in ("clients", "couriers", "orders", "shifts", "zones"):
         assert execute(f"SELECT count(*) FROM {table}")[0] > 0
 
 
