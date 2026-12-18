@@ -33,6 +33,8 @@ REQUIRED: set[str] = {
     "delivery.couriers",
     "delivery.zones",
     "delivery.matching",
+    "delivery.outbox",
+    "delivery.event_log",
 }
 
 
