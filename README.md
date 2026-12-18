@@ -22,10 +22,26 @@
 Например, для заказов это `delivery/orders/models/`,
 `delivery/orders/repositories/` и `delivery/orders/services/`.
 
-Сейчас запускай [проверки перед push](#проверки-перед-push) вручную.
-Автоформатирование перед коммитом и проверка импортов запланированы
-в [№19](https://github.com/FEFU-team/Delivery_System/issues/19).
-Пока в ветке нет конфигурации pre-commit, установка хука не требуется.
+## Настройка проверок в каждом клоне
+
+После создания окружения Python 3.12 установи инструменты разработки
+и хук [№19](docs/specs/ci-layer-checks.md) из корня проекта.
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python -m pre_commit install --install-hooks
+```
+
+При коммите pre-commit временно скрывает неподготовленные правки.
+Ruff применяет безопасные исправления и форматирует подготовленные
+Python-файлы. Если хук остановил коммит, посмотри `git diff` и
+`git diff --cached`. Добавь только нужные исправления через `git add -p`
+и повтори коммит. Для ручного запуска на всех файлах используй
+`.\.venv\Scripts\python -m pre_commit run --all-files --show-diff-on-failure`.
+
+В PR проверка `lint` сравнивает версии Ruff и проверяет структуру пакетов
+и импорты без перезаписи кода. При добавлении пакета следуй
+[правилам регистрации](docs/architecture.md#регистрация-пакета).
 
 ## Зоны ответственности
 
@@ -86,7 +102,8 @@ $env:DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
-.\.venv\Scripts\python -m pip install ruff==0.12.12
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python tools/check_layers.py
 .\.venv\Scripts\python -m ruff check .
 .\.venv\Scripts\python -m ruff format --check .
 .\.venv\Scripts\python -m pytest -q -ra tests
