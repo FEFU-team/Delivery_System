@@ -28,7 +28,14 @@ ZONES = {
 }
 
 # Add the dotted path in the same PR that introduces each entity package.
-REQUIRED: set[str] = {"delivery.outbox", "delivery.event_log"}
+REQUIRED: set[str] = {
+    "delivery.clients",
+    "delivery.couriers",
+    "delivery.zones",
+    "delivery.matching",
+    "delivery.outbox",
+    "delivery.event_log",
+}
 
 
 def zone(name: str) -> int | None:
