@@ -6,10 +6,42 @@
 
 - [Исходное ТЗ](ТЗ%20%282%29.md)
 - [План разработки бэкенда](docs/backend-plan.md)
+- [Архитектура по сущностям и примеры для трёх зон](docs/architecture.md)
+- [Критерии проверки переноса](docs/backend-acceptance.md#проверка-переноса-по-слоям)
 - [Спецификации задач и порядок согласования](docs/specs/README.md)
 - [Шаблон описания PR и отметок приёмки](.github/pull_request_template.md)
 
 Стек приложения — Python 3.12, FastAPI и Alembic. PostgreSQL хранит заказы, Kafka передаёт события, Airflow запускает ETL, ClickHouse хранит аналитические данные.
+
+## Как работать с новой структурой
+
+Начни с [плана переноса](docs/backend-plan.md#порядок-переноса-по-слоям)
+и проверь [статус согласования](docs/specs/entity-layers.md#решения-и-согласования).
+Внутри пакета каждой сущности данные размещаются в `models/`, запросы
+к хранилищу в `repositories/`, правила и транзакции в `services/`.
+Например, для заказов это `delivery/orders/models/`,
+`delivery/orders/repositories/` и `delivery/orders/services/`.
+
+## Настройка проверок в каждом клоне
+
+После создания окружения Python 3.12 установи инструменты разработки
+и хук [№19](docs/specs/ci-layer-checks.md) из корня проекта.
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python -m pre_commit install --install-hooks
+```
+
+При коммите pre-commit временно скрывает неподготовленные правки.
+Ruff применяет безопасные исправления и форматирует подготовленные
+Python-файлы. Если хук остановил коммит, посмотри `git diff` и
+`git diff --cached`. Добавь только нужные исправления через `git add -p`
+и повтори коммит. Для ручного запуска на всех файлах используй
+`.\.venv\Scripts\python -m pre_commit run --all-files --show-diff-on-failure`.
+
+В PR проверка `lint` сравнивает версии Ruff и проверяет структуру пакетов
+и импорты без перезаписи кода. При добавлении пакета следуй
+[правилам регистрации](docs/architecture.md#регистрация-пакета).
 
 ## Зоны ответственности
 
@@ -70,7 +102,8 @@ $env:DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgresql://delivery:delivery_dev@localhost:5432/delivery'
-.\.venv\Scripts\python -m pip install ruff==0.12.12
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python tools/check_layers.py
 .\.venv\Scripts\python -m ruff check .
 .\.venv\Scripts\python -m ruff format --check .
 .\.venv\Scripts\python -m pytest -q -ra tests
