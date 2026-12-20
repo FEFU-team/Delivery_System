@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from time import perf_counter
 from typing import Annotated, Any
 from uuid import uuid4
@@ -37,6 +38,27 @@ from delivery.couriers import (
     get_courier,
     list_couriers_page,
     update_courier,
+)
+from delivery.orders import (
+    CancelOrderRequest,
+    CourierActionRequest,
+    OrderCreateRequest,
+    OrderHistoryResponse,
+    OrderListFilters,
+    OrderPriority,
+    OrderResponse,
+    OrderSortBy,
+    OrderStatus,
+    OrderUpdateRequest,
+    SortOrder,
+    cancel_order,
+    create_order,
+    deliver_order,
+    get_order,
+    get_order_history,
+    list_orders,
+    pickup_order,
+    update_order,
 )
 from delivery.shifts import (
     ShiftCreateRequest,
@@ -244,6 +266,73 @@ def _shifts_router() -> APIRouter:
     return router
 
 
+def _orders_router() -> APIRouter:
+    router = APIRouter(prefix="/orders", tags=["orders"])
+
+    @router.post("", status_code=201)
+    def create(data: OrderCreateRequest) -> OrderResponse:
+        return create_order(data)
+
+    @router.get("")
+    def list_entries(
+        status: Annotated[list[OrderStatus] | None, Query()] = None,
+        zone_id: Annotated[int | None, Query(gt=0)] = None,
+        client_id: Annotated[int | None, Query(gt=0)] = None,
+        courier_id: Annotated[int | None, Query(gt=0)] = None,
+        priority: Annotated[OrderPriority | None, Query()] = None,
+        created_from: Annotated[datetime | None, Query()] = None,
+        created_to: Annotated[datetime | None, Query()] = None,
+        sort_by: Annotated[OrderSortBy, Query()] = "created_at",
+        sort_order: Annotated[SortOrder, Query()] = "desc",
+        limit: LimitParam = DEFAULT_LIMIT,
+        offset: OffsetParam = 0,
+    ) -> Page[OrderResponse]:
+        filters = OrderListFilters(
+            status=status,
+            zone_id=zone_id,
+            client_id=client_id,
+            courier_id=courier_id,
+            priority=priority,
+            created_from=created_from,
+            created_to=created_to,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            limit=limit,
+            offset=offset,
+        )
+        return list_orders(filters)
+
+    @router.get("/{order_id}")
+    def read(order_id: EntityId) -> OrderResponse:
+        return get_order(order_id)
+
+    @router.patch("/{order_id}")
+    def update(order_id: EntityId, data: OrderUpdateRequest) -> OrderResponse:
+        return update_order(order_id, data)
+
+    @router.get("/{order_id}/history")
+    def history(order_id: EntityId) -> OrderHistoryResponse:
+        return get_order_history(order_id)
+
+    @router.post("/{order_id}/pickup")
+    def pickup(
+        order_id: EntityId, data: CourierActionRequest
+    ) -> OrderResponse:
+        return pickup_order(order_id, data)
+
+    @router.post("/{order_id}/deliver")
+    def deliver(
+        order_id: EntityId, data: CourierActionRequest
+    ) -> OrderResponse:
+        return deliver_order(order_id, data)
+
+    @router.post("/{order_id}/cancel")
+    def cancel(order_id: EntityId, data: CancelOrderRequest) -> OrderResponse:
+        return cancel_order(order_id, data)
+
+    return router
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     configure_logging()
@@ -353,3 +442,4 @@ app.include_router(_clients_router())
 app.include_router(_couriers_router())
 app.include_router(_zones_router())
 app.include_router(_shifts_router())
+app.include_router(_orders_router())
