@@ -38,6 +38,15 @@ from delivery.couriers import (
     list_couriers_page,
     update_courier,
 )
+from delivery.shifts import (
+    ShiftCreateRequest,
+    ShiftListFilters,
+    ShiftResponse,
+    close_shift,
+    get_shift,
+    list_shifts,
+    open_shift,
+)
 from delivery.zones import (
     Zone,
     ZoneInput,
@@ -200,6 +209,41 @@ def _zones_router() -> APIRouter:
     return router
 
 
+def _shifts_router() -> APIRouter:
+    router = APIRouter(prefix="/shifts", tags=["shifts"])
+
+    @router.post("", status_code=201)
+    def create(data: ShiftCreateRequest) -> ShiftResponse:
+        return open_shift(data)
+
+    @router.get("")
+    def list_entries(
+        courier_id: Annotated[int | None, Query(gt=0)] = None,
+        zone_id: Annotated[int | None, Query(gt=0)] = None,
+        is_open: Annotated[bool | None, Query()] = None,
+        limit: LimitParam = DEFAULT_LIMIT,
+        offset: OffsetParam = 0,
+    ) -> Page[ShiftResponse]:
+        filters = ShiftListFilters(
+            courier_id=courier_id,
+            zone_id=zone_id,
+            is_open=is_open,
+            limit=limit,
+            offset=offset,
+        )
+        return list_shifts(filters)
+
+    @router.get("/{shift_id}")
+    def read(shift_id: EntityId) -> ShiftResponse:
+        return get_shift(shift_id)
+
+    @router.post("/{shift_id}/close")
+    def close(shift_id: EntityId) -> ShiftResponse:
+        return close_shift(shift_id)
+
+    return router
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     configure_logging()
@@ -308,3 +352,4 @@ async def http_error_handler(_request: Request, exc: StarletteHTTPException):
 app.include_router(_clients_router())
 app.include_router(_couriers_router())
 app.include_router(_zones_router())
+app.include_router(_shifts_router())
