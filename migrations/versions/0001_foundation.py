@@ -21,7 +21,10 @@ def upgrade():
             closed_at timestamptz CHECK (closed_at >= opened_at)
         )
     """)
-    op.execute("CREATE UNIQUE INDEX one_open_shift ON shifts(courier_id) WHERE closed_at IS NULL")
+    op.execute(
+        "CREATE UNIQUE INDEX one_open_shift ON shifts(courier_id) "
+        "WHERE closed_at IS NULL"
+    )
     op.execute("""
         CREATE TABLE orders (
             id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -30,10 +33,13 @@ def upgrade():
             courier_id integer REFERENCES couriers,
             address text NOT NULL CHECK (address ~ '[^[:space:]]'),
             status text NOT NULL DEFAULT 'created'
-                CHECK (status IN ('created','assigned','in_transit','delivered','cancelled')),
+                CHECK (status IN (
+                    'created','assigned','in_transit','delivered','cancelled'
+                )),
             created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
             CHECK (status <> 'created' OR courier_id IS NULL),
-            CHECK (status NOT IN ('assigned','in_transit','delivered') OR courier_id IS NOT NULL)
+            CHECK (status NOT IN ('assigned','in_transit','delivered')
+                   OR courier_id IS NOT NULL)
         )
     """)
 

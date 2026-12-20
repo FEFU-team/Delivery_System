@@ -1,12 +1,12 @@
-# API заказов, смен, переходов статусов и расширение предметной модели
+﻿# API заказов, смен, переходов статусов и расширение предметной модели
 
 - Ответственный — программист 1; стыки — программист 2 (`outbox`, события, порядок миграций) и программист 3 (симулятор, аналитика).
-- Редакция 2 от 14 декабря 2026 года (уточнена по итогам обсуждения с PM: единая пагинация вариант А, правила деактивации курьеров и зон, архитектура слоёв и логирование, расширение сущности заказа, механизм записи истории при автоназначении, вынос авторизации/RBAC в отдельную задачу). Решения PM согласованы. Реализация не начата.
+- Редакция 3 от 18 декабря 2026 года (уточнена по [issue #17](https://github.com/FEFU-team/Delivery_System/issues/17) под согласованную архитектуру [#15](entity-layers.md): пакеты сущностей `delivery/orders/` и `delivery/shifts/` с `models/`, `repositories/`, `services/`, маршруты в `delivery/api.py`, без отдельных `schemas/` и `routers/`). Статус: проект для согласования, реализация не начата.
 - Ветка: `feature/agent-1/orders-shifts-api`; целевая ветка будущего PR — `develop`.
 - Согласование программиста 1 — ожидается; ссылка на подтверждение отсутствует.
 - Согласование программиста 2 по стыку событий и миграций — подтверждено 14 декабря 2026 года ([спецификация `outbox-events.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-2/outbox-events/docs/specs/outbox-events.md), коммит `bd1cdf9`).
 - Согласование программиста 3 по контракту симулятора — ожидается; ссылка отсутствует.
-- PM согласовал все решения раздела «Решения для PM» (пункты 1–6).
+- Первичное согласование PM — требуется по всем пунктам раздела «Решения для PM» (изменение предметной модели, правил деактивации, статусов и публичного API, на который опираются зоны 2 и 3).
 
 ## Цель
 
@@ -24,17 +24,17 @@
 
 В текущую задачу входят:
 - Предметная миграция Alembic для расширения таблиц `clients`, `couriers`, `zones`, `orders` и создания таблицы `order_status_history` (включая индексы для фильтрации и истории).
-- Рефакторинг структуры приложения в слоистую архитектуру (`main`, `routers`, `schemas`, `services`, `errors`, `logging_config`) и обновление `tests/test_foundation.py` под единую пагинацию списков.
+- Размещение заказов и смен в пакетах `delivery/orders/` и `delivery/shifts/` по единым правилам [`docs/architecture.md`](../architecture.md) (`models/`, `repositories/`, `services/`, маршруты в `delivery/api.py`, без отдельных `schemas/` и `routers/`), регистрация обоих пакетов в `REQUIRED` в `tools/check_layers.py` и обновление `tests/test_foundation.py` под единую пагинацию списков.
 - Обновление CRUD справочников (`/clients`, `/couriers`, `/zones`) с поддержкой новых полей, фильтрации, единой пагинации и правил деактивации.
 - Новые маршруты FastAPI: `/shifts` (открытие, список, карточка, закрытие), `/orders` (создание, список, карточка, редактирование, история статусов, получение, вручение, отмена).
 - Единый модуль валидации переходов статусов, записи истории (`record_status_change`) и единый формат ошибок API.
-- Интеграция записи истории `created → assigned` и фильтра `couriers.is_active = true` на стыке с `delivery/matching.py`.
+- Интеграция записи истории `created → assigned` и фильтра `couriers.is_active = true` на стыке с пакетом `delivery/matching/`.
 - Атомарная запись событий переходов и смен в реальную таблицу `outbox` зоны 2 в той же транзакции PostgreSQL.
 - Unit-тесты переходов статусов (`API-03`) и интеграционные тесты API/гонок на PostgreSQL 17.
 
 В задачу **не входят**:
 - **Система пользователей, авторизация и разграничение ролей (RBAC)** — выносятся в отдельную будущую задачу и спецификацию (например, `feature/agent-1/auth-rbac`), чтобы не раздувать текущий PR и не ломать интеграцию симулятора зоны 3 до согласования схемы аутентификации. В текущей модели закладывается совместимость (отдельные сущности `clients`/`couriers` легко связываются с будущей таблицей `users` через опциональный `user_id`).
-- Сам алгоритм автоматического подбора `delivery/matching.py` (отдельная задача `feature/agent-1/courier-matching`).
+- Сам алгоритм автоматического подбора `delivery/matching/` (реализован и перенесён по слоям в задачах `courier-matching` и `#17`).
 - Таблица `outbox`, Kafka Producer/Consumer и журнал событий (зона 2).
 - Симулятор, DAG Airflow и ClickHouse (зона 3).
 
@@ -171,46 +171,63 @@ erDiagram
 
 ## Архитектура модулей приложения и логирование
 
-Для разделения ответственности между HTTP, валидацией, бизнес-логикой и БД предлагается простая 3-слойная структура без лишних абстракций:
+В соответствии с согласованными решениями 1–3 по [issue #15](https://github.com/FEFU-team/Delivery_System/issues/15) ([`docs/architecture.md`](../architecture.md), [`docs/specs/entity-layers.md`](entity-layers.md)) код раскладывается по принципу **«сущность → `models/`, `repositories/`, `services/`»** без отдельных папок `schemas/` и `routers/`. Маршруты HTTP остаются в `delivery/api.py`:
 
 ```text
 delivery/
-├── main.py              # Создание FastAPI app, подключение роутеров, middleware и обработчиков ошибок
-├── api.py               # Тонкий реэкспорт `app` из main.py для обратной совместимости (uvicorn delivery.api:app)
-├── db.py                # Подключение к PostgreSQL (connect), хелперы транзакций и SET LOCAL таймаутов
-├── logging_config.py    # Настройка структурированного логирования и request_id middleware
-├── errors.py            # Иерархия доменных исключений и маппинг в единый JSON-формат FastAPI
-├── schemas/             # Pydantic-схемы (входные модели, ответы, фильтры, Page[T], ErrorResponse)
-│   ├── common.py
-│   ├── catalogs.py
-│   ├── shifts.py
-│   └── orders.py
-├── routers/             # HTTP-слой: разбор параметров/тела, вызов сервисов, возврат схем (без SQL)
-│   ├── catalogs.py
-│   ├── shifts.py
-│   └── orders.py
-├── services/            # Бизнес-логика, транзакции, протокол блокировок, запись истории и outbox
-│   ├── catalogs.py
-│   ├── shifts.py
-│   ├── orders.py
-│   ├── transitions.py   # Чистая таблица и валидация переходов статусов (для unit-тестов API-03)
-│   └── history.py       # Единая функция record_status_change(cursor, ...)
-└── matching.py          # Модуль автоподбора (match_one), использует services/history.py и outbox
+├── api.py                     # FastAPI app, маршруты справочников, смен и заказов, middleware, маппинг ошибок (без SQL)
+├── db.py                      # Подключение к PostgreSQL (connect), хелперы транзакций и SET LOCAL таймаутов
+├── _errors.py                 # Иерархия доменных исключений (NotFoundError, ConflictError) без зависимости от FastAPI
+├── _logging.py                # Настройка структурированного логирования и request_id
+├── clients/                   # models/, repositories/, services/ (перенесено в #17)
+├── couriers/                  # models/, repositories/, services/ (перенесено в #17)
+├── zones/                     # models/, repositories/, services/ (перенесено в #17)
+├── matching/                  # models/, repositories/, services/ (перенесено в #17)
+├── shifts/
+│   ├── __init__.py
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── shift.py           # Доменная модель смены
+│   │   ├── requests.py        # Pydantic-модели запросов и фильтров
+│   │   └── responses.py       # Pydantic-модели ответов и Page[ShiftResponse]
+│   ├── repositories/
+│   │   ├── __init__.py
+│   │   └── postgres.py        # SQL-запросы и блокировки смен (FOR UPDATE)
+│   └── services/
+│       ├── __init__.py
+│       └── shifts.py          # Открытие, просмотр, закрытие смены, блокировки и запись в outbox
+└── orders/
+    ├── __init__.py
+    ├── models/
+    │   ├── __init__.py
+    │   ├── order.py           # Доменные модели заказа, статусы, запись истории
+    │   ├── requests.py        # Pydantic-модели создания, редактирования, переходов, фильтров
+    │   └── responses.py       # Pydantic-модели ответов, истории и Page[OrderResponse]
+    ├── repositories/
+    │   ├── __init__.py
+    │   ├── postgres.py        # SQL-запросы, блокировки заказа, обновление статуса
+    │   └── history.py         # SQL-запись и чтение order_status_history
+    └── services/
+        ├── __init__.py
+        ├── creation.py        # Создание, просмотр, фильтрация и редактирование заказов
+        ├── transitions.py     # Чистая таблица переходов (API-03), pickup, deliver, cancel
+        └── history.py         # Публичная функция record_status_change(cursor, ...) для сервисов и delivery.matching
 ```
+
+В том же PR, который добавляет `delivery/orders/` и `delivery/shifts/`, оба пакета регистрируются в `REQUIRED` файла `tools/check_layers.py`.
 
 ### Разделение ответственности
 
-- **`routers/`** — только HTTP-контракт (маршруты, статус-коды, OpenAPI/Swagger описания). Не содержат SQL и транзакций.
-- **`schemas/`** — валидация входных данных (Pydantic → `422`) и сериализация ответов.
-- **`services/`** — владение транзакциями PostgreSQL, порядком блокировок `зона → смена → заказ`, проверками бизнес-правил, обновлением `shifts.last_released_at`, записью в `order_status_history` и `outbox`. Выбрасывают доменные исключения (`NotFoundError`, `ConflictError`), не зависят от FastAPI.
-- **`errors.py`** — единый обработчик FastAPI переводит доменные исключения и ошибки валидации в единый JSON `{error: {code, message, details}}`.
-- **`api.py`** — сохраняет `from delivery.main import app`, чтобы существующие команды запуска (`uvicorn delivery.api:app`) и тесты не сломались.
+- **`delivery/api.py`** — только HTTP-контракт (маршруты, статус-коды, OpenAPI/Swagger, преобразование доменных исключений в JSON `{error: {code, message, details}}`). Не содержит SQL и не импортирует `repositories/`.
+- **`<entity>/models/`** — доменные сущности, статусы, входные и выходные модели Pydantic (`422`), пагинация. Не обращаются к БД/сети и не импортируют `repositories/` или `services/`.
+- **`<entity>/repositories/`** — SQL-запросы, блокировки, преобразование строк БД в модели. Не импортируют `services/` и не фиксируют бизнес-транзакцию.
+- **`<entity>/services/`** — бизнес-правила, порядок блокировок `зона → смена → заказ`, границы транзакций, обновление `shifts.last_released_at`, запись истории и вызов `delivery.outbox.insert_outbox_event`. Не импортируют FastAPI и бросают доменные исключения.
 
 ### Логирование
 
 - Стандартный модуль `logging`, вывод в `stdout` в структурированном формате (JSON или `key=value`) для сбора в Docker Compose.
-- HTTP middleware назначает каждому запросу `request_id` (из заголовка `X-Request-ID` или генерирует UUID4), возвращает его в заголовке ответа и логирует метод, путь, HTTP-статус и длительность в мс.
-- Бизнес-логи в `services/` и `matching.py` всегда включают контекстные поля (`request_id`, `order_id`, `courier_id`, `shift_id`, `zone_id`, `event_id`):
+- HTTP middleware в `delivery/api.py` назначает каждому запросу `request_id` (из заголовка `X-Request-ID` или генерирует UUID4), возвращает его в заголовке ответа и логирует метод, путь, HTTP-статус и длительность в мс.
+- Бизнес-логи в `<entity>/services/` (включая `delivery/matching/services/`) всегда включают контекстные поля (`request_id`, `order_id`, `courier_id`, `shift_id`, `zone_id`, `event_id`):
   - **`INFO`**: создание заказа, открытие/закрытие смены, успешный переход статуса, деактивация курьера/зоны, успешное назначение в `match_one`.
   - **`WARNING`**: бизнес-отказы `409` (с кодом причины), повторная попытка в `match_one` при `23505` или устаревшем состоянии.
   - **`ERROR`**: таймауты БД (`lock_timeout`/`statement_timeout`), ошибка записи в `outbox`, `MatchingRetryExhausted`, необработанные исключения.
@@ -234,7 +251,7 @@ delivery/
 
 ### Механизм сохранения истории при автоматическом назначении курьера
 
-1. В `delivery/services/history.py` определяется единая функция:
+1. В `delivery/orders/services/history.py` определяется единая публичная функция (обращающаяся к `delivery/orders/repositories/history.py`):
    ```python
    record_status_change(
        cursor,
@@ -249,13 +266,12 @@ delivery/
    ) -> int
    ```
    Она **не открывает** собственную транзакцию и **не вызывает `COMMIT`** — работает строго в переданном `cursor`.
-2. В `delivery/matching.py` (`match_one`) внутри той же транзакции PostgreSQL после `UPDATE orders SET courier_id = %s, status = 'assigned', updated_at = %s` и перед `COMMIT` выполняются:
+2. В `delivery/matching/services/matching.py` (`match_one`) внутри той же транзакции PostgreSQL после `UPDATE orders SET courier_id = %s, status = 'assigned', updated_at = %s` и перед `COMMIT` выполняются:
    - `record_status_change(cursor, order_id=order_id, previous_status="created", new_status="assigned", courier_id=courier_id, actor_type="system", reason=None, changed_at=occurred_at)`;
    - `INSERT` события `order.assigned` в `outbox` с тем же `occurred_at` (полученным через `clock_timestamp()` после блокировок).
 3. **Атомарность:** при отказе любой из трёх операций (`UPDATE orders`, `INSERT order_status_history`, `INSERT outbox`) откатывается вся транзакция — расхождение между статусом заказа, его историей и `outbox` невозможно.
 4. **Порядок интеграции двух веток программиста 1:**
-   - Если `feature/agent-1/courier-matching` вливается в `develop` раньше, чем `orders-shifts-api` (когда таблицы `order_status_history` и столбца `couriers.is_active` ещё нет), то в PR `orders-shifts-api` создаётся миграция и в этом же PR в `delivery/matching.py` подключаются вызов `record_status_change(...)` и фильтр `couriers.is_active = true`, что проверяется интеграционными тестами.
-   - Если `orders-shifts-api` вливается раньше — `match_one` сразу реализуется с обеими точками интеграции.
+   - Поскольку `courier-matching` и перенос по слоям `#17` уже влиты в `develop` раньше `orders-shifts-api`, в PR `orders-shifts-api` создаётся миграция и в этом же PR в `delivery/matching/` подключаются вызов `record_status_change(...)` и фильтр `couriers.is_active = true`, что проверяется интеграционными тестами.
 
 ### Протокол блокировок (совместимость с `courier-matching`)
 
@@ -643,21 +659,11 @@ delivery/
 
 ## Решения и согласования
 
-Оставшиеся подтверждения программистов указаны в таблице.
+Статус: редакция 2 на согласовании.
 
 | Кто | Что подтвердить | Ссылка / коммит |
 |---|---|---|
 | Программист 1 | Редакцию 2, расширение модели, правила деактивации, архитектуру слоёв, контракты API и план проверок. | Ожидается |
 | Программист 2 | Схему и `revision` миграции `outbox`, имена и payload событий, интерфейс записи, цепочку миграций. | Подтверждено 14.12.2026 ([`outbox-events.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-2/outbox-events/docs/specs/outbox-events.md), коммит `bd1cdf9`) |
 | Программист 3 | Контракт фильтрации заказов (`{items, total, limit, offset}`) и маршрутов `pickup`/`deliver` для симулятора, состав событий для аналитики. | Ожидается |
-| Владислав Колмогорцев | Пункты 1–6 редакции 2 (8d8d348). | Согласовано 14.12.2026 |
-
-Согласовано Владислав Колмогорцев
-
-Реализацию и результаты проверок Владислав рассмотрит в открытом PR в develop.
-
-## Связанные спецификации
-
-[Outbox и контракт событий](https://github.com/FEFU-team/Delivery_System/blob/152080f7a79fec45feed4a37f5e2eb983eec6ed9/docs/specs/outbox-events.md) · [Подбор курьера](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-1/courier-matching/docs/specs/courier-matching.md)
-
-Порядок миграций Alembic: `0001_foundation` → `0002_outbox` → подбор курьера → API заказов и смен.
+| Владислав Колмогорцев | Все шесть решений для PM после согласований программистов (коммит с отметкой `Согласовано Владислав Колмогорцев`). | Ожидается |

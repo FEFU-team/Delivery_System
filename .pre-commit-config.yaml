@@ -1,0 +1,11 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-staged
+        name: Ruff (safe fixes and formatting)
+        language: python
+        entry: python tools/format_staged.py
+        additional_dependencies: [ruff==0.12.12]
+        types: [python]
+        require_serial: true
+        stages: [pre-commit]
