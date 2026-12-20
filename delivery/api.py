@@ -1,119 +1,310 @@
-from collections.abc import Callable
-from typing import Any
+import logging
+from contextlib import asynccontextmanager
+from time import perf_counter
+from typing import Annotated, Any
+from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, Path, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from psycopg2.errors import LockNotAvailable, QueryCanceled
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from delivery._catalog import CatalogEntryInUse, CatalogEntryNotFound
+from delivery._errors import DomainError
+from delivery._logging import (
+    configure_logging,
+    reset_request_id,
+    set_request_id,
+)
+from delivery._pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from delivery.clients import (
     Client,
     ClientInput,
+    ClientUpdate,
     create_client,
     delete_client,
     get_client,
-    list_clients,
-    rename_client,
+    list_clients_page,
+    update_client,
 )
 from delivery.couriers import (
     Courier,
     CourierInput,
+    CourierUpdate,
+    TransportType,
     create_courier,
     delete_courier,
     get_courier,
-    list_couriers,
-    rename_courier,
+    list_couriers_page,
+    update_courier,
 )
 from delivery.zones import (
     Zone,
     ZoneInput,
+    ZoneUpdate,
     create_zone,
     delete_zone,
     get_zone,
-    list_zones,
-    rename_zone,
+    list_zones_page,
+    update_zone,
 )
 
+logger = logging.getLogger(__name__)
 
-def _catalog_router(
-    *,
-    name: str,
-    input_model: type[Any],
-    output_model: type[Any],
-    create_fn: Callable[[Any], Any],
-    list_fn: Callable[[], list[Any]],
-    get_fn: Callable[[int], Any],
-    rename_fn: Callable[[int, Any], Any],
-    delete_fn: Callable[[int], None],
-) -> APIRouter:
-    router = APIRouter(prefix=f"/{name}", tags=[name])
+EntityId = Annotated[int, Path(gt=0)]
+LimitParam = Annotated[int, Query(ge=1, le=MAX_LIMIT)]
+OffsetParam = Annotated[int, Query(ge=0)]
 
-    @router.post("", status_code=201, response_model=output_model)
-    def create(data: input_model):  # type: ignore[valid-type]
-        return create_fn(data)
+HTTP_ERROR_CODES = {
+    400: "BAD_REQUEST",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    422: "VALIDATION_ERROR",
+}
 
-    @router.get("", response_model=list[output_model])  # type: ignore[valid-type]
-    def list_entries():
-        return list_fn()
 
-    @router.get("/{id}", response_model=output_model)
-    def read(id: int):
-        try:
-            return get_fn(id)
-        except CatalogEntryNotFound as error:
-            raise HTTPException(404, "Запись не найдена") from error
+def _error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {
+                "code": code,
+                "message": message,
+                "details": details if details is not None else {},
+            }
+        },
+    )
 
-    @router.patch("/{id}", response_model=output_model)
-    def rename(id: int, data: input_model):  # type: ignore[valid-type]
-        try:
-            return rename_fn(id, data)
-        except CatalogEntryNotFound as error:
-            raise HTTPException(404, "Запись не найдена") from error
+
+def _serialize_validation_errors(errors: list[Any]) -> list[dict[str, Any]]:
+    sanitized: list[dict[str, Any]] = []
+    for err in errors:
+        item = {
+            "loc": list(err.get("loc", ())),
+            "msg": str(err.get("msg", "")),
+            "type": str(err.get("type", "")),
+        }
+        sanitized.append(item)
+    return sanitized
+
+
+def _clients_router() -> APIRouter:
+    router = APIRouter(prefix="/clients", tags=["clients"])
+
+    @router.post("", status_code=201)
+    def create(data: ClientInput) -> Client:
+        return create_client(data)
+
+    @router.get("")
+    def list_entries(
+        q: Annotated[str | None, Query()] = None,
+        limit: LimitParam = DEFAULT_LIMIT,
+        offset: OffsetParam = 0,
+    ) -> Page[Client]:
+        return list_clients_page(q=q, limit=limit, offset=offset)
+
+    @router.get("/{id}")
+    def read(id: EntityId) -> Client:
+        return get_client(id)
+
+    @router.patch("/{id}")
+    def update(id: EntityId, data: ClientUpdate) -> Client:
+        return update_client(id, data)
 
     @router.delete("/{id}", status_code=204)
-    def delete(id: int):
-        try:
-            delete_fn(id)
-        except CatalogEntryNotFound as error:
-            raise HTTPException(404, "Запись не найдена") from error
-        except CatalogEntryInUse as error:
-            raise HTTPException(409, "Запись используется") from error
+    def delete(id: EntityId) -> None:
+        delete_client(id)
 
     return router
 
 
-app = FastAPI(title="Система доставки")
-app.include_router(
-    _catalog_router(
-        name="clients",
-        input_model=ClientInput,
-        output_model=Client,
-        create_fn=create_client,
-        list_fn=list_clients,
-        get_fn=get_client,
-        rename_fn=rename_client,
-        delete_fn=delete_client,
+def _couriers_router() -> APIRouter:
+    router = APIRouter(prefix="/couriers", tags=["couriers"])
+
+    @router.post("", status_code=201)
+    def create(data: CourierInput) -> Courier:
+        return create_courier(data)
+
+    @router.get("")
+    def list_entries(
+        is_active: Annotated[bool | None, Query()] = None,
+        transport_type: Annotated[TransportType | None, Query()] = None,
+        q: Annotated[str | None, Query()] = None,
+        limit: LimitParam = DEFAULT_LIMIT,
+        offset: OffsetParam = 0,
+    ) -> Page[Courier]:
+        return list_couriers_page(
+            is_active=is_active,
+            transport_type=transport_type,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/{id}")
+    def read(id: EntityId) -> Courier:
+        return get_courier(id)
+
+    @router.patch("/{id}")
+    def update(id: EntityId, data: CourierUpdate) -> Courier:
+        return update_courier(id, data)
+
+    @router.delete("/{id}", status_code=204)
+    def delete(id: EntityId) -> None:
+        delete_courier(id)
+
+    return router
+
+
+def _zones_router() -> APIRouter:
+    router = APIRouter(prefix="/zones", tags=["zones"])
+
+    @router.post("", status_code=201)
+    def create(data: ZoneInput) -> Zone:
+        return create_zone(data)
+
+    @router.get("")
+    def list_entries(
+        is_active: Annotated[bool | None, Query()] = None,
+        code: Annotated[str | None, Query()] = None,
+        q: Annotated[str | None, Query()] = None,
+        limit: LimitParam = DEFAULT_LIMIT,
+        offset: OffsetParam = 0,
+    ) -> Page[Zone]:
+        return list_zones_page(
+            is_active=is_active,
+            code=code,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/{id}")
+    def read(id: EntityId) -> Zone:
+        return get_zone(id)
+
+    @router.patch("/{id}")
+    def update(id: EntityId, data: ZoneUpdate) -> Zone:
+        return update_zone(id, data)
+
+    @router.delete("/{id}", status_code=204)
+    def delete(id: EntityId) -> None:
+        delete_zone(id)
+
+    return router
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    configure_logging()
+    yield
+
+
+app = FastAPI(title="Система доставки", lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or str(uuid4())
+    token = set_request_id(request_id)
+    start = perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((perf_counter() - start) * 1000, 2)
+        logger.exception(
+            "Unhandled request error",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": duration_ms,
+            },
+        )
+        raise
+    else:
+        duration_ms = round((perf_counter() - start) * 1000, 2)
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "HTTP request completed",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+        return response
+    finally:
+        reset_request_id(token)
+
+
+@app.exception_handler(DomainError)
+async def domain_error_handler(_request: Request, exc: DomainError):
+    return _error_response(exc.status_code, exc.code, exc.message, exc.details)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(
+    _request: Request, exc: RequestValidationError
+):
+    return _error_response(
+        422,
+        "VALIDATION_ERROR",
+        "Ошибка валидации входных данных",
+        {"errors": _serialize_validation_errors(list(exc.errors()))},
     )
-)
-app.include_router(
-    _catalog_router(
-        name="couriers",
-        input_model=CourierInput,
-        output_model=Courier,
-        create_fn=create_courier,
-        list_fn=list_couriers,
-        get_fn=get_courier,
-        rename_fn=rename_courier,
-        delete_fn=delete_courier,
+
+
+@app.exception_handler(LockNotAvailable)
+async def lock_timeout_handler(request: Request, _exc: LockNotAvailable):
+    logger.error(
+        "Database lock timeout",
+        extra={
+            "code": "LOCK_TIMEOUT",
+            "method": request.method,
+            "path": request.url.path,
+        },
     )
-)
-app.include_router(
-    _catalog_router(
-        name="zones",
-        input_model=ZoneInput,
-        output_model=Zone,
-        create_fn=create_zone,
-        list_fn=list_zones,
-        get_fn=get_zone,
-        rename_fn=rename_zone,
-        delete_fn=delete_zone,
+    return _error_response(
+        409,
+        "LOCK_TIMEOUT",
+        "Не удалось получить блокировку данных за отведённое время, "
+        "повторите запрос",
+        {},
     )
-)
+
+
+@app.exception_handler(QueryCanceled)
+async def statement_timeout_handler(request: Request, _exc: QueryCanceled):
+    logger.error(
+        "Database statement timeout",
+        extra={
+            "code": "STATEMENT_TIMEOUT",
+            "method": request.method,
+            "path": request.url.path,
+        },
+    )
+    return _error_response(
+        503,
+        "STATEMENT_TIMEOUT",
+        "Превышено время выполнения запроса к базе данных, повторите запрос",
+        {},
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(_request: Request, exc: StarletteHTTPException):
+    code = HTTP_ERROR_CODES.get(exc.status_code, f"HTTP_{exc.status_code}")
+    return _error_response(exc.status_code, code, str(exc.detail), {})
+
+
+app.include_router(_clients_router())
+app.include_router(_couriers_router())
+app.include_router(_zones_router())

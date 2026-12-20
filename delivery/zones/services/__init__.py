@@ -3,7 +3,9 @@ from .catalog import (
     delete_zone,
     get_zone,
     list_zones,
+    list_zones_page,
     rename_zone,
+    update_zone,
 )
 
 __all__ = [
@@ -11,5 +13,7 @@ __all__ = [
     "delete_zone",
     "get_zone",
     "list_zones",
+    "list_zones_page",
     "rename_zone",
+    "update_zone",
 ]

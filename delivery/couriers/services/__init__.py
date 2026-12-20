@@ -3,7 +3,9 @@ from .catalog import (
     delete_courier,
     get_courier,
     list_couriers,
+    list_couriers_page,
     rename_courier,
+    update_courier,
 )
 
 __all__ = [
@@ -11,5 +13,7 @@ __all__ = [
     "delete_courier",
     "get_courier",
     "list_couriers",
+    "list_couriers_page",
     "rename_courier",
+    "update_courier",
 ]
