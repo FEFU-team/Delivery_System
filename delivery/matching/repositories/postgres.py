@@ -1,13 +1,27 @@
 from datetime import datetime
 
-LOCK_TIMEOUT = "2s"
-STATEMENT_TIMEOUT = "5s"
+from delivery.db import (
+    LOCK_TIMEOUT,
+    STATEMENT_TIMEOUT,
+    get_clock_timestamp,
+    set_local_timeouts,
+)
+
 ACTIVE_ORDER_INDEX = "one_active_order_per_courier"
 
-
-def set_local_timeouts(cursor) -> None:
-    cursor.execute("SET LOCAL lock_timeout = %s", (LOCK_TIMEOUT,))
-    cursor.execute("SET LOCAL statement_timeout = %s", (STATEMENT_TIMEOUT,))
+__all__ = [
+    "ACTIVE_ORDER_INDEX",
+    "LOCK_TIMEOUT",
+    "STATEMENT_TIMEOUT",
+    "assign_order",
+    "find_best_courier",
+    "find_oldest_waiting_order",
+    "get_clock_timestamp",
+    "lock_and_verify_order",
+    "lock_and_verify_shift",
+    "lock_zone",
+    "set_local_timeouts",
+]
 
 
 def lock_zone(cursor, zone_id: int) -> bool:
@@ -39,8 +53,10 @@ def find_best_courier(cursor, zone_id: int) -> tuple[int, int] | None:
         """
         SELECT s.id, s.courier_id
         FROM shifts AS s
+        JOIN couriers AS c ON c.id = s.courier_id
         WHERE s.zone_id = %s
           AND s.closed_at IS NULL
+          AND c.is_active = TRUE
           AND NOT EXISTS (
               SELECT 1
               FROM orders AS o
@@ -77,6 +93,18 @@ def lock_and_verify_shift(
         or row[2] is not None
     ):
         return False
+    cursor.execute(
+        """
+        SELECT is_active
+        FROM couriers
+        WHERE id = %s
+        FOR SHARE
+        """,
+        (courier_id,),
+    )
+    courier_row = cursor.fetchone()
+    if courier_row is None or not courier_row[0]:
+        return False
     return find_best_courier(cursor, zone_id) == (shift_id, courier_id)
 
 
@@ -101,12 +129,19 @@ def lock_and_verify_order(cursor, zone_id: int, order_id: int) -> bool:
     return find_oldest_waiting_order(cursor, zone_id) == order_id
 
 
-def get_clock_timestamp(cursor) -> datetime:
-    cursor.execute("SELECT clock_timestamp()")
-    return cursor.fetchone()[0]
-
-
-def assign_order(cursor, order_id: int, courier_id: int) -> None:
+def assign_order(
+    cursor, order_id: int, courier_id: int, updated_at: datetime | None = None
+) -> None:
+    if updated_at is not None:
+        cursor.execute(
+            """
+            UPDATE orders
+            SET courier_id = %s, status = 'assigned', updated_at = %s
+            WHERE id = %s
+            """,
+            (courier_id, updated_at, order_id),
+        )
+        return
     cursor.execute(
         """
         UPDATE orders
