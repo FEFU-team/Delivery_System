@@ -34,6 +34,7 @@ def select_best_courier(
         for candidate in candidates
         if candidate.zone_id == zone_id
         and candidate.closed_at is None
+        and candidate.is_active
         and not candidate.has_active_order
     ]
     if not available:

@@ -1,3 +1,3 @@
-from .client import Client, ClientInput
+from .client import Client, ClientInput, ClientUpdate
 
-__all__ = ["Client", "ClientInput"]
+__all__ = ["Client", "ClientInput", "ClientUpdate"]
