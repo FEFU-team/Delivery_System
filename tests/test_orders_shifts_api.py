@@ -747,6 +747,125 @@ def test_api07_cancel_vs_match_one_and_api10_release(database, monkeypatch):
             assert f_cancel.result(timeout=10).courier_id == courier["id"]
 
 
+def test_api07_cancel_first_blocks_match_one_no_assignment(
+    database, monkeypatch
+):
+    with TestClient(app) as api:
+        client, courier, zone = _seed_entities(api)
+        shift = api.post(
+            "/shifts",
+            json={"courier_id": courier["id"], "zone_id": zone["id"]},
+        ).json()
+        order = api.post(
+            "/orders",
+            json={
+                "client_id": client["id"],
+                "zone_id": zone["id"],
+                "address": "Cancel Blocks Match",
+            },
+        ).json()
+
+        real_connect = connect
+        real_insert = orders_transitions.insert_outbox_event
+        cancel_pid: dict[str, int] = {}
+        match_pid: dict[str, int] = {}
+        lock_held = threading.Event()
+        match_ready = threading.Event()
+        release_cancel = threading.Event()
+        held = {"done": False}
+
+        def cancel_connect():
+            conn = real_connect()
+            cancel_pid["value"] = conn.get_backend_pid()
+            return conn
+
+        def match_connect():
+            conn = real_connect()
+            match_pid["value"] = conn.get_backend_pid()
+            match_ready.set()
+            return conn
+
+        def hold_cancel(cur, **kwargs):
+            eid = real_insert(cur, **kwargs)
+            if not held["done"]:
+                held["done"] = True
+                lock_held.set()
+                assert release_cancel.wait(timeout=5)
+            return eid
+
+        monkeypatch.setattr(orders_transitions, "connect", cancel_connect)
+        monkeypatch.setattr(matching_service, "connect", match_connect)
+        monkeypatch.setattr(
+            orders_transitions, "insert_outbox_event", hold_cancel
+        )
+        from delivery.orders import CancelOrderRequest, cancel_order
+
+        with (
+            closing(real_connect()) as observer,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            observer.autocommit = True
+            f_cancel = pool.submit(
+                cancel_order,
+                order["id"],
+                CancelOrderRequest(reason="Гонка: отмена первой"),
+            )
+            try:
+                assert lock_held.wait(timeout=5)
+                f_match = pool.submit(match_one, zone["id"])
+                assert match_ready.wait(timeout=5)
+                _wait_for_block(
+                    observer, cancel_pid["value"], match_pid["value"]
+                )
+            finally:
+                release_cancel.set()
+
+            cancel_result = f_cancel.result(timeout=10)
+            match_result = f_match.result(timeout=10)
+
+        assert cancel_result.status == "cancelled"
+        assert cancel_result.courier_id is None
+        assert match_result.status == "no_order"
+        assert match_result.order_id is None
+        assert match_result.courier_id is None
+
+        assert execute(
+            "SELECT status, courier_id FROM orders WHERE id = %s",
+            (order["id"],),
+        ) == [("cancelled", None)]
+        assert execute(
+            "SELECT last_released_at FROM shifts WHERE id = %s",
+            (shift["id"],),
+        ) == [(None,)]
+        assert execute(
+            """
+            SELECT previous_status, new_status, courier_id, actor_type
+            FROM order_status_history
+            WHERE order_id = %s
+            ORDER BY id
+            """,
+            (order["id"],),
+        ) == [
+            (None, "created", None, "client"),
+            ("created", "cancelled", None, "client"),
+        ]
+        assert execute(
+            """
+            SELECT event_type,
+                   payload->>'previous_status',
+                   payload->>'courier_id',
+                   payload->>'shift_id'
+            FROM outbox
+            WHERE (payload->>'order_id')::bigint = %s
+            ORDER BY id
+            """,
+            (order["id"],),
+        ) == [
+            ("order.created", None, None, None),
+            ("order.cancelled", "created", None, None),
+        ]
+
+
 def test_api09_cancel_vs_pickup_race_and_api11_zone_change(database):
     with TestClient(app) as api:
         client, courier, zone = _seed_entities(api)
