@@ -2,7 +2,7 @@
 
 - Ответственный программист: Родион (`@ForesterNo1`, зона 1, [issue #35](https://github.com/FEFU-team/Delivery_System/issues/35))
 - Ветка: `feature/agent-1/order-idempotency` (создана от `develop` `c53e301`); целевая ветка PR — `develop` (реализация поверх API заказов из [#33](https://github.com/FEFU-team/Delivery_System/issues/33) / [PR #43](https://github.com/FEFU-team/Delivery_System/pull/43))
-- Согласование программиста — ответы на 6 вопросов получены 29 декабря 2026 года; утверждение текущей редакции ожидается
+- Согласование программиста — подтверждено 29 декабря 2026 года ([комментарий в #35](https://github.com/FEFU-team/Delivery_System/issues/35#issuecomment-8157343961))
 - Согласование смежной зоны — требуется от Лёши (`@fluoixcore`, [#39](https://github.com/FEFU-team/Delivery_System/issues/39), симулятор клиентов) по контракту заголовка `Idempotency-Key`, ответа `200 OK` при повторе и ошибки `409 IDEMPOTENCY_KEY_CONFLICT`
 - Согласование PM — требуется по [AGENTS.md](../../AGENTS.md#что-согласовать-с-владиславом) в части расширения общего контракта `POST /orders` (новый заголовок и статус `200 OK` при повторе) и новой таблицы в БД
 
@@ -114,6 +114,6 @@ CREATE TABLE order_idempotency_keys (
 
 | Участник | Что согласовано | Статус / ссылка |
 |---|---|---|
-| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #35 (29.12.2026); подтверждение редакции спецификации | Ожидается подтверждение редакции |
+| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #35 и подтверждение текущей редакции спецификации (29.12.2026) | [issue #35 comment](https://github.com/FEFU-team/Delivery_System/issues/35#issuecomment-8157343961) |
 | Лёша (`@fluoixcore`, зона 2 / `#39`) | Контракт заголовка `Idempotency-Key`, ответ `200 OK` при повторе, `409 IDEMPOTENCY_KEY_CONFLICT` | Ожидается |
 | Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–2 из раздела «Решения для PM» | Ожидается (коммит `Согласовано Владислав Колмогорцев`) |
