@@ -126,4 +126,4 @@
 | Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #37 и подтверждение текущей редакции спецификации (29.12.2026) | [issue #37 comment](https://github.com/FEFU-team/Delivery_System/issues/37#issuecomment-8174004761) |
 | Лёша (`@fluoixcore`, зона 2 / `#38`) | Формат событий `order.delivery_failed` и `order.returned`, триггер подбора только по `order.returned` | Ожидается |
 | Гордей (`@Gordeytt`, зона 3 / `#18`, `#40`) | Маршруты `/fail-delivery` и `/return`, коды `DeliveryFailureReason` и поля событий | Ожидается |
-| Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–3 из раздела «Решения для PM» | Ожидается (коммит `Согласовано Владислав Колмогорцев`) |
+| Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–3 из раздела «Решения для PM» | Согласовано (Владислав Колмогорцев, 29.12.2026) — [issue #37 comment](https://github.com/FEFU-team/Delivery_System/issues/37#issuecomment-8174587172) |
