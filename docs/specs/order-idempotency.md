@@ -116,4 +116,4 @@ CREATE TABLE order_idempotency_keys (
 |---|---|---|
 | Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #35 и подтверждение текущей редакции спецификации (29.12.2026) | [issue #35 comment](https://github.com/FEFU-team/Delivery_System/issues/35#issuecomment-8157343961) |
 | Лёша (`@fluoixcore`, зона 2 / `#39`) | Контракт заголовка `Idempotency-Key`, ответ `200 OK` при повторе, `409 IDEMPOTENCY_KEY_CONFLICT` | Ожидается |
-| Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–2 из раздела «Решения для PM» | Ожидается (коммит `Согласовано Владислав Колмогорцев`) |
+| Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–2 из раздела «Решения для PM» | Согласовано (Владислав Колмогорцев, 29.12.2026) — [issue #35 comment](https://github.com/FEFU-team/Delivery_System/issues/35#issuecomment-8174580152) |
