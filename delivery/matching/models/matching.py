@@ -50,3 +50,4 @@ class CourierCandidate:
     closed_at: datetime | None = None
     last_released_at: datetime | None = None
     has_active_order: bool = False
+    is_active: bool = True

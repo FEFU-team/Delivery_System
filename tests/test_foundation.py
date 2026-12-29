@@ -57,17 +57,28 @@ def test_catalog(database, path):
         assert result.status_code == 201
         item = result.json()
         detail = f"{path}/{item['id']}"
-        assert api.get(path).json() == [item]
+        assert api.get(path).json() == {
+            "items": [item],
+            "total": 1,
+            "limit": 20,
+            "offset": 0,
+        }
         for blank in ("", " \t "):
-            assert api.post(path, json={"name": blank}).status_code == 422
-            assert api.patch(detail, json={"name": blank}).status_code == 422
+            bad_post = api.post(path, json={"name": blank})
+            assert bad_post.status_code == 422
+            assert bad_post.json()["error"]["code"] == "VALIDATION_ERROR"
+            bad_patch = api.patch(detail, json={"name": blank})
+            assert bad_patch.status_code == 422
+            assert bad_patch.json()["error"]["code"] == "VALIDATION_ERROR"
         assert api.get(detail).json() == item
         assert api.patch(detail, json={"name": "Updated"}).status_code == 200
     command.upgrade(Config("alembic.ini"), "head")
     with TestClient(app) as api:
         assert api.get(detail).json() == dict(item, name="Updated")
         assert api.delete(detail).status_code == 204
-        assert api.get(detail).status_code == 404
+        missing_get = api.get(detail)
+        assert missing_get.status_code == 404
+        assert missing_get.json()["error"]["code"] == "NOT_FOUND"
         assert api.patch(detail, json={"name": "New"}).status_code == 404
         assert api.delete(detail).status_code == 404
 
@@ -126,7 +137,9 @@ def test_order_constraints(references):
         execute("UPDATE shifts SET closed_at=opened_at-interval '1 second'")
     with TestClient(app) as api:
         for path in ("/clients/1", "/couriers/1", "/zones/1"):
-            assert api.delete(path).status_code == 409
+            resp = api.delete(path)
+            assert resp.status_code == 409
+            assert resp.json()["error"]["code"] == "ENTITY_IN_USE"
             assert api.get(path).status_code == 200
     for table in ("clients", "couriers", "orders", "shifts", "zones"):
         assert execute(f"SELECT count(*) FROM {table}")[0] > 0

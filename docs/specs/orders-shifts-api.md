@@ -1,12 +1,12 @@
 ﻿# API заказов, смен, переходов статусов и расширение предметной модели
 
 - Ответственный — программист 1; стыки — программист 2 (`outbox`, события, порядок миграций) и программист 3 (симулятор, аналитика).
-- Редакция 3 от 18 декабря 2026 года (уточнена по [issue #17](https://github.com/FEFU-team/Delivery_System/issues/17) под согласованную архитектуру [#15](entity-layers.md): пакеты сущностей `delivery/orders/` и `delivery/shifts/` с `models/`, `repositories/`, `services/`, маршруты в `delivery/api.py`, без отдельных `schemas/` и `routers/`). Статус: проект для согласования, реализация не начата.
+- Редакция 3 от 18 декабря 2026 года (уточнена по [issue #17](https://github.com/FEFU-team/Delivery_System/issues/17) и [issue #33](https://github.com/FEFU-team/Delivery_System/issues/33) под согласованную архитектуру [#15](entity-layers.md#решения-и-согласования) / [`docs/architecture.md`](../architecture.md): пакеты сущностей `delivery/orders/` и `delivery/shifts/` с `models/`, `repositories/`, `services/`, маршруты в `delivery/api.py`, без отдельных `schemas/` и `routers/`). Статус: согласовано к реализации 20 декабря 2026 года.
 - Ветка: `feature/agent-1/orders-shifts-api`; целевая ветка будущего PR — `develop`.
-- Согласование программиста 1 — ожидается; ссылка на подтверждение отсутствует.
-- Согласование программиста 2 по стыку событий и миграций — подтверждено 14 декабря 2026 года ([спецификация `outbox-events.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-2/outbox-events/docs/specs/outbox-events.md), коммит `bd1cdf9`).
-- Согласование программиста 3 по контракту симулятора — ожидается; ссылка отсутствует.
-- Первичное согласование PM — требуется по всем пунктам раздела «Решения для PM» (изменение предметной модели, правил деактивации, статусов и публичного API, на который опираются зоны 2 и 3).
+- Согласование программиста 1 — подтверждено 20 декабря 2026 года (ответы на 5 обязательных вопросов зафиксированы в рабочем обсуждении задачи #33).
+- Согласование программиста 2 по стыку событий и миграций — подтверждено 14 декабря 2026 года ([спецификация `outbox-events.md`](outbox-events.md), коммит `bd1cdf9`).
+- Согласование программиста 3 — контракт симулятора (`GET /orders`, `{items, total, limit, offset}`, `sort_by=id`, `sort_order=asc`, `pickup`, `deliver`, `courier_id`, `409`) зафиксирован в [`delivery-simulator.md`](delivery-simulator.md) (редакция 3, 15.12.2026); контракт событий подтверждён в PR #7 и [`delivery-analytics.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-3/delivery-analytics/docs/specs/delivery-analytics.md).
+- Согласование PM — шесть решений из раздела «Решения для PM» утверждены в редакции 2 коммитом [`09afea09e83ebb9fe0177e46fc1149553bc9a15b`](https://github.com/FEFU-team/Delivery_System/commit/09afea09e83ebb9fe0177e46fc1149553bc9a15b) (14 декабря 2026 года, Владислав Колмогорцев). Архитектурное разделение на пакеты сущностей утверждено в задаче [#15](entity-layers.md#решения-и-согласования).
 
 ## Цель
 
@@ -330,8 +330,10 @@ delivery/
     - `ZONE_CHANGE_FORBIDDEN` — попытка изменить `zone_id` существующего заказа (`API-11`);
     - `INACTIVE_ENTITY` — попытка открыть смену/создать заказ для неактивной зоны или открыть смену для неактивного курьера;
     - `DUPLICATE_VALUE` — дубликат `phone` или `code`;
-    - `ENTITY_IN_USE` — удаление справочника, на который ссылаются заказы/смены.
+    - `ENTITY_IN_USE` — удаление справочника, на который ссылаются заказы/смены;
+    - `LOCK_TIMEOUT` — таймаут ожидания блокировки PostgreSQL (`LockNotAvailable`).
   - `422 Unprocessable Entity` — ошибки валидации входных данных (пустой/пробельный адрес, `weight_kg <= 0`, невалидный `priority`/`transport_type`, `limit < 1` или `limit > 100`, неверный тип поля).
+  - `503 Service Unavailable` — `STATEMENT_TIMEOUT`: превышение времени выполнения SQL-запроса (`QueryCanceled`).
 
 ### 1. Справочники (`/clients`, `/couriers`, `/zones`)
 
@@ -620,7 +622,9 @@ delivery/
 | `order.delivered` | **Да** | `event_id`, `occurred_at`, `zone_id`, `order_id`, `courier_id`, `shift_id`, `previous_status: "in_transit"`, `new_status: "delivered"` |
 | `order.cancelled` | **Да** (если `previous_status == "assigned"`) | `event_id`, `occurred_at`, `zone_id`, `order_id`, `courier_id` (`null` или ID), `shift_id` (`null` или ID), `previous_status`, `new_status: "cancelled"`, `reason` |
 
-Конкретные имена событий и формат хранения (`outbox`) подтверждаются программистом 2 до начала реализации.
+Конкретные имена событий и формат хранения (`outbox`) подтверждены программистом 2 ([`outbox-events.md`](outbox-events.md)).
+
+> **Совместимость с валидатором зоны 2 (`delivery/event_log/models/event.py`):** без изменения контракта зоны 2 при `NULL` в БД для опциональных `orders.weight_kg` и `orders.delivery_fee` в `payload` события `order.created` передаётся `Decimal("0")`, а при `reason is None` в `order.cancelled` передаётся `""` (в `order_status_history.reason` сохраняется `NULL`).
 
 ---
 
@@ -659,11 +663,17 @@ delivery/
 
 ## Решения и согласования
 
-Статус: редакция 2 на согласовании.
+Статус: редакция 3 подтверждена к реализации 20 декабря 2026 года.
 
 | Кто | Что подтвердить | Ссылка / коммит |
 |---|---|---|
-| Программист 1 | Редакцию 2, расширение модели, правила деактивации, архитектуру слоёв, контракты API и план проверок. | Ожидается |
-| Программист 2 | Схему и `revision` миграции `outbox`, имена и payload событий, интерфейс записи, цепочку миграций. | Подтверждено 14.12.2026 ([`outbox-events.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-2/outbox-events/docs/specs/outbox-events.md), коммит `bd1cdf9`) |
-| Программист 3 | Контракт фильтрации заказов (`{items, total, limit, offset}`) и маршрутов `pickup`/`deliver` для симулятора, состав событий для аналитики. | Ожидается |
-| Владислав Колмогорцев | Все шесть решений для PM после согласований программистов (коммит с отметкой `Согласовано Владислав Колмогорцев`). | Ожидается |
+| Программист 1 | Редакцию 3, расширение модели, правила деактивации, архитектуру слоёв, контракты API, ответы на 5 вопросов и план проверок. | Подтверждено 20.12.2026 (Issue #33) |
+| Программист 2 | Схему и `revision` миграции `outbox`, имена и payload событий, интерфейс записи, цепочку миграций. | Подтверждено 14.12.2026 ([`outbox-events.md`](outbox-events.md), коммит `bd1cdf9`) |
+| Программист 3 | Контракт фильтрации заказов (`{items, total, limit, offset}`, `sort_by=id`, `sort_order=asc`) и маршрутов `pickup`/`deliver`/`409` для симулятора, состав событий для аналитики. | Подтверждено ([`delivery-simulator.md`](delivery-simulator.md), ред. 3 от 15.12.2026; PR #7; [`delivery-analytics.md`](https://github.com/FEFU-team/Delivery_System/blob/feature/agent-3/delivery-analytics/docs/specs/delivery-analytics.md)) |
+| Владислав Колмогорцев | Шесть решений для PM (редакция 2) и архитектуру слоёв #15. | Согласовано 14.12.2026 ([`09afea0`](https://github.com/FEFU-team/Delivery_System/commit/09afea09e83ebb9fe0177e46fc1149553bc9a15b)) и 18.12.2026 ([`entity-layers.md`](entity-layers.md#решения-и-согласования)) |
+
+## Связанные спецификации
+
+[Outbox и контракт событий](outbox-events.md) · [Подбор курьера](courier-matching.md) · [Симулятор доставки](delivery-simulator.md) · [Архитектура слоёв](entity-layers.md)
+
+Порядок миграций Alembic: `0001_foundation` → `0002_outbox` → `0003_courier_matching` → `0004_orders_shifts_api`.
