@@ -2,7 +2,7 @@
 
 - Ответственный программист: Родион (`@ForesterNo1`, зона 1, [issue #37](https://github.com/FEFU-team/Delivery_System/issues/37))
 - Ветка: `feature/agent-1/delivery-failed-return` (создана от `develop` `c53e301`); целевая ветка PR — `develop` (реализация поверх API заказов [#33](https://github.com/FEFU-team/Delivery_System/issues/33) / [PR #43](https://github.com/FEFU-team/Delivery_System/pull/43))
-- Согласование программиста — ответы на 6 вопросов получены 29 декабря 2026 года; утверждение текущей редакции ожидается
+- Согласование программиста — подтверждено 29 декабря 2026 года ([комментарий в #37](https://github.com/FEFU-team/Delivery_System/issues/37#issuecomment-8174004761))
 - Согласование смежных зон:
   - Лёша (`@fluoixcore`, зона 2, [#38](https://github.com/FEFU-team/Delivery_System/issues/38)) — поля событий `order.delivery_failed`, `order.returned` и запуск подбора только по `order.returned`
   - Гордей (`@Gordeytt`, зона 3, [#18](https://github.com/FEFU-team/Delivery_System/issues/18), [#40](https://github.com/FEFU-team/Delivery_System/issues/40)) — маршруты `/fail-delivery`, `/return`, коды причин неудачи и поля событий для аналитики
@@ -123,7 +123,7 @@
 
 | Участник | Что согласовано | Статус / ссылка |
 |---|---|---|
-| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #37 (29.12.2026); подтверждение редакции спецификации | Ожидается подтверждение редакции |
+| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #37 и подтверждение текущей редакции спецификации (29.12.2026) | [issue #37 comment](https://github.com/FEFU-team/Delivery_System/issues/37#issuecomment-8174004761) |
 | Лёша (`@fluoixcore`, зона 2 / `#38`) | Формат событий `order.delivery_failed` и `order.returned`, триггер подбора только по `order.returned` | Ожидается |
 | Гордей (`@Gordeytt`, зона 3 / `#18`, `#40`) | Маршруты `/fail-delivery` и `/return`, коды `DeliveryFailureReason` и поля событий | Ожидается |
 | Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–3 из раздела «Решения для PM» | Ожидается (коммит `Согласовано Владислав Колмогорцев`) |
