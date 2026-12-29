@@ -2,7 +2,7 @@
 
 - Ответственный программист: Родион (`@ForesterNo1`, зона 1, [issue #36](https://github.com/FEFU-team/Delivery_System/issues/36))
 - Ветка: `feature/agent-1/order-sla-timeout` (создана от `develop` `c53e301`); целевая ветка PR — `develop` (реализация поверх API заказов [#33](https://github.com/FEFU-team/Delivery_System/issues/33) / [PR #43](https://github.com/FEFU-team/Delivery_System/pull/43) и контракта виртуальных часов [#42](https://github.com/FEFU-team/Delivery_System/issues/42))
-- Согласование программиста — ответы на 6 вопросов получены 29 декабря 2026 года; утверждение текущей редакции ожидается
+- Согласование программиста — подтверждено 29 декабря 2026 года ([комментарий в #36](https://github.com/FEFU-team/Delivery_System/issues/36#issuecomment-8174247423))
 - Согласование смежных зон:
   - Лёша (`@fluoixcore`, зона 2, [#38](https://github.com/FEFU-team/Delivery_System/issues/38)) — поля события `order.sla_breached`, совместимость `order.cancelled` (`reason = "waiting_timeout"`), отсутствие триггера подбора для обоих событий и добавление `sla_worker` в Compose при необходимости
   - Гордей (`@Gordeytt`, зона 3, [#40](https://github.com/FEFU-team/Delivery_System/issues/40)) — поля `order.sla_breached` и `waiting_timeout` для аналитики ожидания и отказов в ClickHouse
@@ -127,7 +127,7 @@ WHERE status = 'created';
 
 | Участник | Что согласовано | Статус / ссылка |
 |---|---|---|
-| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #36 (29.12.2026); подтверждение редакции спецификации | Ожидается подтверждение редакции |
+| Родион (`@ForesterNo1`, зона 1) | Ответы на 6 вопросов по задаче #36 и подтверждение текущей редакции спецификации (29.12.2026) | [issue #36 comment](https://github.com/FEFU-team/Delivery_System/issues/36#issuecomment-8174247423) |
 | Лёша (`@fluoixcore`, зона 2 / `#38`) | Поля `order.sla_breached`, совместимость `order.cancelled` (`waiting_timeout`), отсутствие триггера подбора | Ожидается |
 | Гордей (`@Gordeytt`, зона 3 / `#40`) | Поля событий для аналитики ожидания и просроченных отмен | Ожидается |
 | Владислав Колмогорцев (`@vladStar223`, PM) | Решения 1–4 из раздела «Решения для PM» (пороги, граница, перескок, интерфейс часов `#42`) | Ожидается (коммит `Согласовано Владислав Колмогорцев`) |
